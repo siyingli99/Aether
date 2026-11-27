@@ -1,0 +1,37 @@
+name: vad
+title: VAD
+description: 'Training-coordinate origin hypothesis: roof-height median from onlynuScenes0654/0960calibration.
+  Horizontalorigin, physicalsensors/images, frozenweights and predictiontiming unchanged.
+  Points/extrinsics share one explicit modelreference. No outputspeed selection or
+  ranking claim.'
+command:
+- bash
+- ${AETHER_ROOT}/scripts/agents/vad_eval.sh
+- ${cuda}
+- ${workdir}
+env:
+  PYTHONUNBUFFERED: '1'
+  AETHER_VAD_INFERENCE_MODE: eval
+  AETHER_VAD_ADAPTER_ENTRY: ${AETHER_ROOT}/scripts/agents/vad_inference_adapter.py
+ready:
+- ready for
+protocol: tuple
+input:
+  image_color_order: BGR
+  cameras:
+  - CAM_FRONT
+  - CAM_FRONT_RIGHT
+  - CAM_FRONT_LEFT
+  - CAM_BACK
+  - CAM_BACK_LEFT
+  - CAM_BACK_RIGHT
+  lidar: false
+  image_size:
+  - 800
+  - 450
+  lidar_reference: body_rfu
+  model_reference_height_m: 1.8256909068036533
+output:
+  dt: 0.5
+  frame: lidar
+  axes: rfu

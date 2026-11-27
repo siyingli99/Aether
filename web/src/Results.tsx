@@ -43,7 +43,10 @@ export default function Results({ focus }: { focus?: string | null }) {
       {detail && <main className="run-detail">
         <header>
           <div><h2>{detail.scene} <span className="muted">· {detail.agent}</span></h2>
-            <p className="muted">{detail.steps} steps · ended by <b>{detail.terminated_by ?? '–'}</b> · {detail.wall_s?.toFixed(0)} s wall time</p></div>
+            <p className="muted">{detail.steps} steps · ended by <b>{detail.terminated_by ?? '–'}</b> · {detail.wall_s?.toFixed(0)} s wall time
+              {(detail.run as { lidar?: string | null }).lidar && <> · LiDAR <b>{String((detail.run as { lidar?: string }).lidar)}</b></>}
+              {(() => { const r = (detail.run as { scenario?: { refine?: { enabled?: boolean; model?: string } } }).scenario?.refine
+                         return r?.enabled ? <> · camera refiner <b>{r.model === 'nvidia/difix' ? 'Difix' : 'Difix fine-tuned'}</b></> : null })()}</p></div>
           {m && <div className={`score-big ${m.score < 0.5 ? 'low' : ''}`}><span>PDM-style score</span><b>{m.score.toFixed(3)}</b></div>}
         </header>
         {m && <div className="metric-row">{METRICS.map(x => (
@@ -51,6 +54,8 @@ export default function Results({ focus }: { focus?: string | null }) {
             <span>{x.label}</span><b>{pct(m[x.key] as number)}</b><em>{x.hint}</em></div>))}
           <div className="metric plain"><span>Distance</span><b>{m.distance_m.toFixed(1)}</b><em>m · {m.mean_speed.toFixed(1)} m/s avg</em></div>
           <div className="metric plain"><span>Min TTC</span><b>{m.min_ttc_s == null ? '∞' : m.min_ttc_s.toFixed(1)}</b><em>seconds</em></div>
+          {m.driving_score != null && <div className={`metric plain ${m.driving_score < 0.5 ? 'bad' : ''}`}><span>Driving score</span><b>{m.driving_score.toFixed(2)}</b><em>route × penalties</em></div>}
+          {m.min_pedestrian_distance_m != null && <div className={`metric plain ${m.pedestrian_collisions ? 'bad' : ''}`}><span>Ped. gap</span><b>{m.min_pedestrian_distance_m.toFixed(1)}</b><em>m · {m.pedestrian_collisions ?? 0} hits</em></div>}
         </div>}
         <div className="video-tabs">
           {['overview', 'bev', 'cameras'].map(v => <button key={v} className={video === v ? 'active' : ''} onClick={() => setVideo(v)}>{v}</button>)}

@@ -1,7 +1,8 @@
-import { Trash2 } from 'lucide-react'
+import { FlaskConical, Trash2 } from 'lucide-react'
+import { api } from './api'
 import type { Selection } from './MapEditor'
-import type { EditorState } from './scenario'
-import type { Catalog, PlacedVehicle, SceneDetail } from './types'
+import { TRIGGERS, type EditorState } from './scenario'
+import type { Catalog, PlacedVehicle, PlacedWalker, SceneDetail } from './types'
 import { Field, Num, Section, Segmented, Toggle, deg, rad } from './ui'
 
 interface Props {
@@ -14,6 +15,9 @@ interface Props {
   updateVehicle: (id: string, patch: Partial<PlacedVehicle>) => void
   removeVehicle: (id: string) => void
   replaceRecorded: (ref: string) => void
+  updateWalker: (id: string, patch: Partial<PlacedWalker>) => void
+  removeWalker: (id: string) => void
+  openTests: (walker: string) => void
 }
 
 export default function Inspector(p: Props) {
@@ -21,6 +25,10 @@ export default function Inspector(p: Props) {
   if (sel?.kind === 'vehicle') {
     const v = p.state.placed.find(x => x.id === sel.id)
     if (v) return <VehicleInspector v={v} {...p} />
+  }
+  if (sel?.kind === 'walker') {
+    const w = p.state.walkers.find(x => x.id === sel.id)
+    if (w) return <WalkerInspector w={w} {...p} />
   }
   if (sel?.kind === 'ego') {
     const pose = p.egoPose
@@ -80,6 +88,7 @@ export default function Inspector(p: Props) {
         <li><i style={{ background: '#a78bfa' }} />Reconstructed vehicle kept / re-driven</li>
         <li><i className="dashed" />Reconstructed vehicle hidden</li>
         <li><i style={{ background: '#4f8cff', height: 3 }} />Recorded ego route</li>
+        <li><i style={{ background: '#fb923c' }} />Inserted pedestrian (crossing path)</li>
       </ul>
     </Section>
   )
@@ -104,6 +113,48 @@ function VehicleInspector({ v, updateVehicle, removeVehicle }: { v: PlacedVehicl
       {v.controller === 'plugin' && <Field label="Controller class" hint="package.module:Class (VehicleController)">
         <input className="mono" value={v.pluginClass} onChange={e => up({ pluginClass: e.target.value })} /></Field>}
       {!v.replaces && <p className="muted small">Rendered with the first Gaussian vehicle asset; the collision box uses the asset's size.</p>}
+    </Section>
+  )
+}
+
+function WalkerInspector({ w, catalog, state, updateWalker, removeWalker, openTests }: { w: PlacedWalker } & Props) {
+  const up = (patch: Partial<PlacedWalker>) => updateWalker(w.id, patch)
+  const trig = TRIGGERS.find(t => t.id === w.trigger)!
+  const motion = catalog.motions.find(m => m.id === state.pedMotion)
+  return (
+    <Section title="Inserted pedestrian"
+             aside={<button className="icon danger" title="Delete" onClick={() => removeWalker(w.id)}><Trash2 size={15} /></button>}>
+      <Field label="ID"><input value={w.id} onChange={e => up({ id: e.target.value })} /></Field>
+      <Field label="Gaussian asset" hint={`${catalog.pedestrian_assets.length} ${catalog.pedestrian_assets.some(a => a.name.startsWith('bedlam_')) ? 'photo-textured people (BEDLAM)' : 'people extracted from nuScenes'}`}>
+        <div className="asset-grid">
+          {catalog.pedestrian_assets.map(a => (
+            <button key={a.name} type="button" className={`asset ${a.name === w.asset ? 'on' : ''}`} title={a.name} onClick={() => up({ asset: a.name })}>
+              {a.preview ? <img src={api.pedestrianPreview(a.name)} alt={a.name} /> : <span>{a.name}</span>}
+            </button>))}
+        </div>
+      </Field>
+      <Field label="Rides" hint="cyclists and riders: uCO3D bicycles, scooters, motorcycles">
+        <select value={w.bike ?? ''} onChange={e => up({ bike: e.target.value || null, speed: e.target.value ? Math.max(w.speed, 4.5) : Math.min(w.speed, 1.6) })}>
+          <option value="">— walks —</option>
+          {(catalog.bikes ?? []).map(b => <option key={b.name} value={b.name}>{b.kind}: {b.name}</option>)}
+        </select></Field>
+      <div className="grid3">
+        <Field label="Crosses at"><Num value={w.at} step={1} min={0} unit="m" onChange={at => up({ at })} /></Field>
+        <Field label="Half width"><Num value={w.halfWidth} step={0.5} min={1} unit="m" onChange={halfWidth => up({ halfWidth })} /></Field>
+        <Field label="Speed"><Num value={w.speed} step={0.1} min={0.3} unit="m/s" onChange={speed => up({ speed })} /></Field>
+      </div>
+      <Field label="Comes from">
+        <Segmented value={w.side} onChange={side => up({ side })} options={[{ id: 'right', label: 'Right' }, { id: 'left', label: 'Left' }]} />
+      </Field>
+      <Field label="Starts walking" hint={trig.hint}>
+        <div className="row">
+          <Segmented value={w.trigger} onChange={trigger => up({ trigger })} options={TRIGGERS.map(t => ({ id: t.id, label: t.label }))} />
+        </div>
+      </Field>
+      <Field label={trig.label}><Num value={w.value} step={0.1} min={0} unit={trig.unit} onChange={value => up({ value })} /></Field>
+      <p className="muted small">Motion: {motion?.label ?? state.pedMotion} (Sensors section). Walking clips are retargeted to the
+        crossing direction and played at the walker's speed; feet stay on the scene's ground model.</p>
+      <button className="secondary" onClick={() => openTests(w.id)}><FlaskConical size={15} />Safety-boundary test with this pedestrian</button>
     </Section>
   )
 }

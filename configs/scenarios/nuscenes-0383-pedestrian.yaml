@@ -1,0 +1,18 @@
+# A pedestrian steps onto the road in front of the ego (nuScenes scene-0383).
+# It starts so that it reaches the conflict point when the ego is 2 s away from it
+# (arrival_ttc, the timing convention of NCAP crossing tests), whatever the planner's speed.
+# The recorded vehicles replay their logged motion (nuscenes-0383-replay.yaml).
+extends: nuscenes-0383-replay.yaml
+name: nuscenes-0383-pedestrian
+sim: {max_steps: 60}
+pedestrians:
+  assets: [data/assets/pedestrians/nuscenes-0383_00]   # person reconstructed from the same drive
+  motion: procedural
+  walkers:
+    - id: crossing
+      asset: 0
+      path: [[38.3, 11.0], [26.3, 12.4]]               # road frame, metres
+      conflict: [32.3, 11.7]
+      speed: 1.4
+      trigger: {arrival_ttc: 2.0}
+termination: {stop_on: [vehicle_collision, static_collision, off_scene], at_fault_only: true}

@@ -31,6 +31,8 @@ import torch
 
 from aether.render.lidar_head import LidarHead, LidarHeadConfig, build_raster_pts
 
+FOREGROUND_RAYDROP_LOGIT = -5.0      # P(drop) = 0.7 % for vehicles and pedestrians
+
 
 class ClosedLoopLidar:
     """LiDAR-head sweep on top of a (frozen) DriveStudioRenderer."""
@@ -53,7 +55,25 @@ class ClosedLoopLidar:
             self.feat_raydrop[cls] = d["_raydrop_logit"].to(self.device)  # [N,1] logit
 
         self.raster_pts, self.teb = build_raster_pts(self.cfg, self.device)
-        self._classes = list(sc["feats"].keys())
+        # Foreground LiDAR features.  The joint phase fits Background only, so
+        # dynamic classes in the sidecar are all zeros (a 50 % ray-drop
+        # probability), and inserted vehicles / pedestrians have no entries.
+        # Such Gaussians get a solid-surface default: almost never dropped,
+        # with the median intensity of background surfaces that return.
+        bg_i, bg_r = self.feat_intensity.get("Background"), self.feat_raydrop.get("Background")
+        fg_i = 0.0
+        if bg_i is not None:
+            keep = bg_r.reshape(-1) < 0
+            if keep.any():
+                fg_i = bg_i.reshape(-1)[keep].median().item()
+        self._foreground = (fg_i, FOREGROUND_RAYDROP_LOGIT)
+        self._untrained = {cls for cls in self.feat_intensity
+                           if cls != "Background"
+                           and float(self.feat_intensity[cls].abs().max()) < 1e-6
+                           and float(self.feat_raydrop[cls].abs().max()) < 1e-6}
+        dynamic = [c for c in ("RigidNodes", "DeformableNodes", "SMPLNodes")
+                   if c in renderer.trainer.models and c not in sc["feats"]]
+        self._classes = list(sc["feats"].keys()) + dynamic
 
     # ------------------------------------------------------------------ #
     def _dummy_cam(self, pose_w: torch.Tensor):
@@ -97,14 +117,16 @@ class ClosedLoopLidar:
             n = means.shape[0]
             fi = self.feat_intensity.get(cls)
             fr = self.feat_raydrop.get(cls)
-            if fi is None or fr is None:
-                continue
-            if fi.shape[0] != n:
-                # Count drift vs sidecar (e.g. densify mismatch). Align by
-                # truncate/pad with neutral values so the sweep never crashes.
+            di, dr = self._foreground
+            if fi is None or fr is None or cls in self._untrained:
+                fi = torch.full((n, 1), di, device=self.device)
+                fr = torch.full((n, 1), dr, device=self.device)
+            elif fi.shape[0] != n:
+                # Inserted assets are appended after the reconstructed
+                # Gaussians, so the first rows still line up with the sidecar.
                 m = min(fi.shape[0], n)
-                fi_full = torch.zeros(n, 1, device=self.device)
-                fr_full = torch.zeros(n, 1, device=self.device)
+                fi_full = torch.full((n, 1), di, device=self.device)
+                fr_full = torch.full((n, 1), dr, device=self.device)
                 fi_full[:m] = fi[:m]
                 fr_full[:m] = fr[:m]
                 fi, fr = fi_full, fr_full

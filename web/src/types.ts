@@ -12,8 +12,15 @@ export interface AgentInfo {
 
 export interface VehicleProfile { name: string; length: number; width: number; height: number; wheelbase: number }
 
+export interface PedestrianAsset { name: string; path: string; scene?: string | null; size?: number[] | null; preview: boolean }
+export interface MotionLibrary { id: string; label: string; clips: number }
+export interface RefinerChoice { id: string; label: string }
+
 export interface Catalog {
   scenes: SceneSummary[]; agents: AgentInfo[]; assets: string[]; vehicles: VehicleProfile[]
+  pedestrian_assets: PedestrianAsset[]; motions: MotionLibrary[]
+  bikes?: { name: string; kind: string; size_lwh_m?: number[] }[]
+  refiners: { camera: RefinerChoice[]; lidar: boolean }
   defaults: Scenario
 }
 
@@ -40,6 +47,17 @@ export interface PlacedVehicle {
   replaces?: string            // "RigidNodes/3": move a reconstructed car instead of an asset
 }
 
+export type TriggerKind = 'arrival_ttc' | 'ttc' | 'distance' | 'start'
+
+/** A crossing pedestrian placed in the editor (becomes pedestrians.walkers[]). */
+export interface PlacedWalker {
+  id: string; asset: string          // asset name in data/assets/pedestrians
+  at: number                         // metres along the logged route where it crosses
+  side: 'right' | 'left'; halfWidth: number; speed: number
+  trigger: TriggerKind; value: number
+  bike?: string | null               // rides data/assets/bikes/<bike> (cyclist)
+}
+
 export interface Scenario {
   scene: string; name?: string | null
   sim: { dt: number; max_steps: number; seed: number; tracker?: 'pure_pursuit' | 'ilqr' }
@@ -55,6 +73,14 @@ export interface Scenario {
 export interface Job {
   id: string; status: 'running' | 'succeeded' | 'failed' | 'cancelled'
   scene: string; agent: string; created: string; dir: string; run?: string | null; returncode?: number | null
+  kind?: 'run' | 'family'
+}
+
+export interface FamilyRun { value: number; run: string; safe: boolean; metrics: Metrics }
+export interface FamilySummary { values: number[]; safe: boolean[]; boundary: number | null; safe_auc: number; mean_ds: number | null; min_gap: number | null; runs: number }
+export interface Family {
+  name: string; scene: string; agent: string; walker: string; parameter: string; values: number[]
+  status: 'running' | 'done'; current: number | null; runs: FamilyRun[]; summary: FamilySummary | null; job: Job
 }
 
 export interface Metrics {
@@ -62,6 +88,8 @@ export interface Metrics {
   duration_s: number; distance_m: number; mean_speed: number; collisions: number
   at_fault_collisions: number; static_collisions: number; off_road_steps: number
   min_ttc_s: number | null; terminated_by: string | null; comfort_detail: Record<string, number>
+  driving_score?: number; pedestrian_collisions?: number; min_pedestrian_distance_m?: number | null
+  off_road_incidents?: number; penalties?: Record<string, number> | { type: string; factor: number }[]
 }
 
 export interface RunSummary {

@@ -5,16 +5,20 @@ splats (see :mod:`aether.scene.ground`).
 """
 from __future__ import annotations
 
+import os
+
 from dataclasses import dataclass
 import hashlib
 import math
+import json
 
 import numpy as np
 
 from ..geometry.frames import pose2d, yaw_of
 from ..vehicle.profile import VehicleProfile
+from ..paths import REPO_ROOT
 from .bundle import SceneBundle
-from .ground import MAX_GRADE, GroundModel
+from .ground import GroundModel
 
 
 @dataclass
@@ -58,12 +62,13 @@ def logged_centers(bundle: SceneBundle, vehicle: str | None = None) -> np.ndarra
 
 
 
-MAX_OBJECT_PITCH = math.atan(MAX_GRADE)
-
-
 class SceneGeometry:
     def __init__(self, bundle: SceneBundle, profile: VehicleProfile, splats_scene: np.ndarray,
-                 cache: bool = True) -> None:
+                 cache: bool = True, surface_fn=None, ground_options: dict | None = None,
+                 ground_method: str | None = None, surface_identity: str | None = None) -> None:
+        """``surface_fn``: optional ``() -> (N, 3)`` scene-frame samples of the
+        visible road (rendered depth); called only when the cached ground
+        model is missing or stale."""
         self.bundle = bundle
         self.profile = profile
         frame = bundle.frame
@@ -81,8 +86,18 @@ class SceneGeometry:
         splats_road = (np.asarray(splats_scene, dtype=np.float64) @ R)  # R^T p
 
         ground = None
-        cache_path = bundle.cache_dir / "ground.npz"
-        key = self._cache_key(bundle, splats_scene)
+        # AETHER_GROUND=v6: the pre-v7 ground (no rendered road surface), for ablations
+        method = ground_method or os.environ.get('AETHER_GROUND','v14') or 'v14'
+        self.method=method
+        if method not in ('v6','v8','v9','v10','v11','v12','v13','v14'):
+            raise ValueError('Use v6, v8, ..., v14. Reproduce legacy v7 with its frozen checkout.')
+        v6 = method == 'v6'
+        key = self._cache_key(bundle, splats_scene, ground_options, method,surface_identity)
+        # Derived caches belong to this method/reconstruction fingerprint. Never
+        # replace the original scene or the immutable v2 bundle's ground cache.
+        directory = REPO_ROOT/'outputs/derived/ground'/method/bundle.id
+        cache_path = directory/f'{key}.npz'
+        self.cache_path = cache_path
         if cache and cache_path.is_file():
             data = np.load(cache_path)
             if str(data.get("key", "")) == key:
@@ -92,8 +107,16 @@ class SceneGeometry:
             drivable = None
             if hdmap is not None and hdmap.drivable is not None:
                 drivable = lambda xy: hdmap.outside_distance(xy) < 1.0   # noqa: E731
-            ground = GroundModel.build(splats_road, route, drivable=drivable)
+            surface = None
+            if surface_fn is not None and not v6:
+                samples = np.asarray(surface_fn(), dtype=np.float64)
+                surface = samples @ R if len(samples) else None
+            ground = GroundModel.build(splats_road, route, drivable=drivable, surface=surface,
+                                       **(ground_options or {}))
+            if method == 'v14':
+                ground = ground.anchored_to_route(route)
             if cache:
+                directory.mkdir(parents=True,exist_ok=True)
                 np.savez_compressed(cache_path, origin=ground.origin, resolution=ground.resolution,
                                     heights=ground.heights.astype(np.float32), key=key)
         # Final road frame: origin on the ground below the anchor.
@@ -117,15 +140,44 @@ class SceneGeometry:
         inv0 = np.linalg.inv(scene_from_vehicle0)
         self.camera_mounts = {name: inv0 @ pose for name, pose in log.cameras_t0.items()}
         self.anchor_mount_effective = inv0 @ log.anchor[0]
+        self.lidar_mounts = dict(getattr(bundle.rig, 'lidars', {}))
+        if getattr(bundle, 'rig_override', None) is not None:
+            # Cameras and LiDAR must absorb the SAME frame-zero body/ground
+            # alignment. Otherwise their rendered and advertised L2C disagree.
+            physical_vehicle0 = log.anchor[0] @ anchor_from_vehicle
+            self.lidar_mounts = {name: inv0 @ physical_vehicle0 @ mount
+                                 for name, mount in bundle.rig.lidars.items()}
 
     @staticmethod
-    def _cache_key(bundle: SceneBundle, splats: np.ndarray) -> str:
+    def _cache_key(bundle: SceneBundle, splats: np.ndarray, ground_options=None,
+                   method: str = 'v8',surface_identity: str | None = None) -> str:
         digest = hashlib.sha1()
         digest.update(np.ascontiguousarray(splats[:: max(1, len(splats) // 4096)]).tobytes())
         digest.update(str(bundle.log.anchor.shape).encode())
+        digest.update(np.ascontiguousarray(bundle.log.anchor,dtype=np.float64).tobytes())
         digest.update(np.ascontiguousarray(bundle.anchor_mount, dtype=np.float64).tobytes())
         from .ground import VERSION
         digest.update(f"ground-v{VERSION}".encode())
+        digest.update(method.encode())
+        if surface_identity is not None:digest.update(surface_identity.encode())
+        if method=='v10':
+            from .road_semantics import MODEL,REVISION
+            digest.update(f'{MODEL}@{REVISION}:road>=0.5:renderedRGB'.encode())
+        digest.update(json.dumps(ground_options or {},sort_keys=True).encode())
+        from .ego_masks import mask_path
+        for camera in bundle.rig.cameras.values():
+            digest.update(np.ascontiguousarray(camera.K,dtype=np.float64).tobytes())
+            if getattr(bundle, 'rig_override', None) is not None:
+                digest.update(b'processed-rig-v1')
+                digest.update(np.ascontiguousarray(camera.mount,dtype=np.float64).tobytes())
+            digest.update(f'{camera.index}:{camera.width}:{camera.height}'.encode())
+            path = mask_path(bundle.dataset,camera.index)
+            if path.is_file():
+                digest.update(path.read_bytes())
+        for name,pose in sorted(bundle.log.cameras_t0.items()):
+            digest.update(name.encode())
+            digest.update(np.ascontiguousarray(pose,dtype=np.float64).tobytes())
+        digest.update(str(bundle.checkpoint.stat().st_mtime_ns).encode())
         if bundle.hdmap_path is not None:
             digest.update(str(bundle.hdmap_path.stat().st_mtime_ns).encode())
         return digest.hexdigest()[:16]
@@ -140,18 +192,16 @@ class SceneGeometry:
                     width: float, height: float) -> np.ndarray:
         """Road-frame pose of an object's box centre, resting on the ground.
 
-        Pitch comes from the ground under the axles, measured over at least
-        6 m and limited to ``MAX_OBJECT_PITCH`` (a 10 % grade): reconstructed
-        ground is noisy away from the driven corridor, real roads are not.
+        A support plane over the actual footprint supplies pitch and crossfall;
+        both are limited to the ground model's 10 % grade prior. Horizontal
+        actor coordinates and the collision footprint remain unchanged.
         """
-        c, s = math.cos(yaw), math.sin(yaw)
-        half = max(0.5 * length * 0.8, 3.0)
-        z_front = self.ground.height(x + half * c, y + half * s)
-        z_rear = self.ground.height(x - half * c, y - half * s)
-        pitch = -math.atan2(z_front - z_rear, 2 * half)
-        pitch = min(max(pitch, -MAX_OBJECT_PITCH), MAX_OBJECT_PITCH)
-        z = float(self.ground.height(x, y)) + 0.5 * height
-        return pose2d(x, y, yaw, z, pitch, 0.0)
+        z, pitch, roll = self.ground.footprint_plane(x, y, yaw, length, width)
+        # Preserve the horizontal actor/collision-box center. Its signed normal
+        # distance to the support plane is half the box height even on a bank.
+        vertical_normal = math.cos(pitch) * math.cos(roll)
+        z += 0.5 * height / vertical_normal
+        return pose2d(x, y, yaw, z, pitch, roll)
 
     def to_scene(self, road_pose: np.ndarray) -> np.ndarray:
         return self.scene_from_road @ road_pose

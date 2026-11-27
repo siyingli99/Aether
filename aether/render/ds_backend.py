@@ -75,6 +75,8 @@ class DriveStudioRenderer:
         # Pose-override registry:
         #   {(class_name, instance_id, frame_idx): (translation(3), quat_wxyz(4))}
         self._actor_overrides: Dict[Tuple[str, int, int], Tuple[torch.Tensor, torch.Tensor]] = {}
+        # SMPL body-pose overrides: {(instance_id, frame_idx): (23, 4) quats wxyz}
+        self._body_overrides: Dict[Tuple[int, int], torch.Tensor] = {}
 
     def _build(self, ckpt_path: Path, device: str,
                excluded_model_classes: tuple[str, ...], import_str) -> None:
@@ -224,8 +226,20 @@ class DriveStudioRenderer:
         t = torch.as_tensor(pose[:3, 3], dtype=torch.float32, device=self.device)
         self._actor_overrides[(class_name, int(instance_id), int(frame_idx))] = (t, q_wxyz)
 
+    def set_smpl_pose(self, instance_id: int, frame_idx: int, translation: np.ndarray,
+                      root_wxyz: np.ndarray, body_wxyz: np.ndarray) -> None:
+        """Pose one ``SMPLNodes`` instance for the next render at ``frame_idx``:
+        root translation and orientation plus the 23 body-joint rotations."""
+        key = ("SMPLNodes", int(instance_id), int(frame_idx))
+        self._actor_overrides[key] = (
+            torch.as_tensor(np.asarray(translation, np.float32), device=self.device),
+            torch.as_tensor(np.asarray(root_wxyz, np.float32), device=self.device))
+        self._body_overrides[(int(instance_id), int(frame_idx))] = torch.as_tensor(
+            np.asarray(body_wxyz, np.float32).reshape(23, 4), device=self.device)
+
     def clear_actor_overrides(self) -> None:
         self._actor_overrides.clear()
+        self._body_overrides.clear()
 
     def _apply_overrides(self, frame_idx: int) -> Dict[str, Tuple[torch.Tensor, ...]]:
         """Patch instances_trans / instances_quats in-place at `frame_idx`.
@@ -256,10 +270,22 @@ class DriveStudioRenderer:
                 model.instances_quats[frame_idx, inst].copy_(q_wxyz)
                 if hasattr(model, "instances_fv"):
                     model.instances_fv[frame_idx, inst] = True
+        smpl = self.trainer.models.get("SMPLNodes")
+        bodies = [(inst, q) for (inst, f), q in self._body_overrides.items() if f == frame_idx]
+        if bodies and smpl is not None and hasattr(smpl, "smpl_qauts"):
+            snapshot["SMPLNodes:body"] = (smpl.smpl_qauts[frame_idx].detach().clone(),)
+            with torch.no_grad():
+                for inst, q in bodies:
+                    if inst < smpl.smpl_qauts.shape[1]:
+                        smpl.smpl_qauts[frame_idx, inst].copy_(q)
         return snapshot
 
     def _restore_overrides(self, frame_idx: int,
                            snapshot: Dict[str, Tuple[torch.Tensor, ...]]) -> None:
+        body = snapshot.pop("SMPLNodes:body", None)
+        if body is not None:
+            with torch.no_grad():
+                self.trainer.models["SMPLNodes"].smpl_qauts[frame_idx].copy_(body[0])
         for cls, values in snapshot.items():
             orig_t, orig_q = values[:2]
             model = self.trainer.models[cls]

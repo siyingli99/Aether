@@ -1,0 +1,36 @@
+name: vad
+title: VAD
+description: 'Controlled native-camera input variant: deliver800x450 before the unchanged1600x900/Kx2
+  parser; model LiDAR reference=physical. All planner weights, color contract and
+  output timing unchanged. Opt-in only; keep original adapter as paired historical
+  control.'
+command:
+- bash
+- ${AETHER_ROOT}/scripts/agents/vad_eval.sh
+- ${cuda}
+- ${workdir}
+env:
+  PYTHONUNBUFFERED: '1'
+  AETHER_VAD_INFERENCE_MODE: eval
+  AETHER_VAD_ADAPTER_ENTRY: ${AETHER_ROOT}/scripts/agents/vad_inference_adapter.py
+ready:
+- ready for
+protocol: tuple
+input:
+  image_color_order: BGR
+  cameras:
+  - CAM_FRONT
+  - CAM_FRONT_RIGHT
+  - CAM_FRONT_LEFT
+  - CAM_BACK
+  - CAM_BACK_LEFT
+  - CAM_BACK_RIGHT
+  lidar: false
+  image_size:
+  - 800
+  - 450
+  lidar_reference: physical
+output:
+  dt: 0.5
+  frame: lidar
+  axes: rfu

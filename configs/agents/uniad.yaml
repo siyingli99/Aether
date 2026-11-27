@@ -9,11 +9,13 @@ env:
   PYTHONUNBUFFERED: "1"
   # UniAD's own per-step visualisation (predicted boxes, motion forecasts and
   # plan, BEV + six cameras) -> <run>/agent/uniad/NNNN_combine.jpg and video.mp4.
-  # Uses the scene's actual rig; set "0" to save CPU time.
-  UNIAD_VIS: "1"
+  # Uses the scene's actual rig; UNIAD_VIS=0 in the environment saves CPU time.
+  UNIAD_VIS: "${UNIAD_VIS}"
 ready: ["ready for"]
 protocol: tuple
 input:
+  # This parser already reverses RGB to the model's BGR order internally.
+  image_color_order: RGB
   cameras: [CAM_FRONT, CAM_FRONT_RIGHT, CAM_FRONT_LEFT, CAM_BACK, CAM_BACK_LEFT, CAM_BACK_RIGHT]
   image_size: null
   lidar: false

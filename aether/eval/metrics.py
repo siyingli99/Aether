@@ -19,6 +19,16 @@ RC    route completion: fraction of the logged route driven
 ====  ================================================================
 
 ``score = NC × DAC × (5·TTC + 2·C + 5·EP) / 12``.
+
+A second, Bench2Drive-style total is reported alongside it::
+
+    driving_score = RC × Π penalty(incident)
+
+with one multiplicative penalty per distinct incident: at-fault collision
+with a pedestrian 0.50, with a vehicle 0.60, with the static scene 0.65,
+an off-road excursion 0.70 and leaving the route 0.70.  Pedestrian-specific
+numbers (collisions, closest approach) are reported separately because
+they are what the pedestrian test families measure.
 """
 from __future__ import annotations
 
@@ -33,6 +43,10 @@ from ..geometry.boxes import Box2D, overlap_ratio
 COMFORT = {"lon_accel": (-4.05, 2.40), "lat_accel": 4.89, "jerk": 4.13,
            "yaw_rate": 0.95, "yaw_accel": 1.93}
 TTC_HORIZON = 0.9
+PENALTY = {"pedestrian": 0.50, "vehicle": 0.60, "static": 0.65, "off_road": 0.70, "wrong_route": 0.70}
+WRONG_ROUTE_OFFSET = 6.0      # m from the logged route ...
+WRONG_ROUTE_TIME = 2.0        # ... for this long counts as leaving the route
+VRU_TYPES = ("pedestrian", "cyclist", "bicycle")
 
 
 @dataclass
@@ -54,6 +68,13 @@ class EpisodeMetrics:
     min_ttc_s: float | None              # None: no vehicle ahead on a collision course
     terminated_by: str | None
     comfort_detail: dict[str, float] = field(default_factory=dict)
+    driving_score: float = 0.0
+    pedestrian_collisions: int = 0
+    min_pedestrian_distance_m: float | None = None   # None: no pedestrian in the episode
+    off_road_incidents: int = 0
+    max_route_offset_m: float = 0.0
+    wrong_route: bool = False
+    penalties: dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -96,6 +117,22 @@ def _comfort(times: np.ndarray, ego: list[dict]) -> dict[str, float]:
             "yaw_rate": float(np.abs(yaw_rate).max()), "yaw_accel": float(np.abs(yaw_acc).max())}
 
 
+def _point_box_distance(px: float, py: float, box: dict) -> float:
+    """Distance from a point to an oriented box (0 inside)."""
+    c, s = math.cos(box["yaw"]), math.sin(box["yaw"])
+    dx, dy = px - box["x"], py - box["y"]
+    along, across = dx * c + dy * s, -dx * s + dy * c
+    ox = max(0.0, abs(along) - 0.5 * box["length"])
+    oy = max(0.0, abs(across) - 0.5 * box["width"])
+    return math.hypot(ox, oy)
+
+
+def _incidents(steps: list[int]) -> int:
+    """Number of runs of consecutive step indices."""
+    steps = sorted(set(steps))
+    return sum(1 for i, k in enumerate(steps) if i == 0 or k != steps[i - 1] + 1)
+
+
 def score_episode(steps: list[tuple[float, int, dict[str, dict]]], events: list[dict],
                   route, expert_progress_at, terminated_by: str | None = None) -> EpisodeMetrics:
     """``steps`` from :class:`~aether.record.trajectory.TrajectoryRecorder`.
@@ -107,8 +144,10 @@ def score_episode(steps: list[tuple[float, int, dict[str, dict]]], events: list[
     ego = [s[2]["ego"] for s in steps]
     vehicles = [s[2] for s in steps]
 
-    vehicle_hits = [e for e in events if e["type"] == "vehicle_collision"]
-    at_fault = [e for e in vehicle_hits if e.get("at_fault")]
+    agent_hits = [e for e in events if e["type"] == "vehicle_collision"]
+    vehicle_hits = [e for e in agent_hits if e.get("other_type", "car") not in VRU_TYPES]
+    vru_hits = [e for e in agent_hits if e.get("other_type", "car") in VRU_TYPES]
+    at_fault = [e for e in agent_hits if e.get("at_fault")]
     static_hits = [e for e in events if e["type"] == "static_collision"]
     off_road = [e for e in events if e["type"] == "off_road"]
     nc = 0.0 if at_fault else (0.5 if static_hits else 1.0)
@@ -134,6 +173,37 @@ def score_episode(steps: list[tuple[float, int, dict[str, dict]]], events: list[
     xy = np.array([[e["x"], e["y"]] for e in ego])
     distance = float(np.linalg.norm(np.diff(xy, axis=0), axis=1).sum()) if len(xy) > 1 else 0.0
     duration = float(times[-1] - times[0]) if len(times) > 1 else 0.0
+
+    # Pedestrians: closest approach to the ego box.
+    min_vru = math.inf
+    for states in vehicles:
+        for k, v in states.items():
+            if k != "ego" and v.get("type") in VRU_TYPES:
+                min_vru = min(min_vru, _point_box_distance(v["x"], v["y"], states["ego"]))
+
+    # Leaving the route: lateral offset from the logged route beyond a lane change.
+    offsets = np.array([route.project(e["x"], e["y"])[2] for e in ego]) if ego else np.zeros(0)
+    far = offsets > WRONG_ROUTE_OFFSET
+    wrong_route, run, run_start = False, 0, 0.0
+    for t_k, f in zip(times, far):
+        if f and run == 0:
+            run_start = t_k
+        run = run + 1 if f else 0
+        if f and t_k - run_start >= WRONG_ROUTE_TIME - 1e-9:
+            wrong_route = True
+            break
+
+    penalties = {
+        "pedestrian": len({e.get("other") for e in vru_hits if e.get("at_fault")}),
+        "vehicle": len({e.get("other") for e in vehicle_hits if e.get("at_fault")}),
+        "static": _incidents([e["step"] for e in static_hits]),
+        "off_road": _incidents([e["step"] for e in off_road]),
+        "wrong_route": int(wrong_route),
+    }
+    factor = 1.0
+    for kind, n in penalties.items():
+        factor *= PENALTY[kind] ** n
+    driving_score = rc * factor
     return EpisodeMetrics(
         nc=nc, dac=dac, ttc=ttc, comfort=comfort, ep=round(ep, 4), rc=round(rc, 4),
         score=round(score, 4), duration_s=duration, distance_m=round(distance, 3),
@@ -142,4 +212,10 @@ def score_episode(steps: list[tuple[float, int, dict[str, dict]]], events: list[
         at_fault_collisions=len({e.get("other") for e in at_fault}),
         static_collisions=len(static_hits), off_road_steps=len({e["step"] for e in off_road}),
         min_ttc_s=round(min_ttc, 3) if math.isfinite(min_ttc) else None,
-        terminated_by=terminated_by, comfort_detail={k: round(v, 3) for k, v in detail.items()})
+        terminated_by=terminated_by, comfort_detail={k: round(v, 3) for k, v in detail.items()},
+        driving_score=round(driving_score, 4),
+        pedestrian_collisions=len({e.get("other") for e in vru_hits}),
+        min_pedestrian_distance_m=round(min_vru, 3) if math.isfinite(min_vru) else None,
+        off_road_incidents=penalties["off_road"],
+        max_route_offset_m=round(float(offsets.max()), 3) if len(offsets) else 0.0,
+        wrong_route=wrong_route, penalties=penalties)

@@ -1,0 +1,16 @@
+# Interactive pedestrian and cyclist (pedestrians.model: aether). Both perceive the ego and the
+# traffic every step and decide themselves: wait at the kerb, accept a gap, hesitate, run, yield.
+# No trigger, no access to the logged future. Needs the gait database (see "Pedestrians and cyclists").
+extends: nuscenes-0383-replay.yaml
+name: nuscenes-0383-vru
+sim: {max_steps: 60}
+pedestrians:
+  model: aether
+  gait_db: data/vru/gaitdb.npz
+  assets: [data/assets/pedestrians/nuscenes-0383_00, data/assets/pedestrians/nuscenes-0383_01]
+  vehicles: [data/assets/bikes/uco3d_bicycle_02]
+  walkers:
+    - {id: pedestrian, asset: 0, path: [[24.7, -8.9], [24.7, -4.9], [21.7, 6.7], [21.0, 9.5]], speed: 1.3, seed: 0,
+       behavior: {attentive: true}}
+    - {id: cyclist, asset: 1, vehicle: 0, path: [[27.0, -14.0], [19.5, 15.0]], speed: 4.5, seed: 1}
+termination: {stop_on: [vehicle_collision, static_collision, off_scene], at_fault_only: true}

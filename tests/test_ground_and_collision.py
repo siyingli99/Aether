@@ -93,6 +93,25 @@ class CollisionTest(unittest.TestCase):
         hit = [e for e in events if e.type == "vehicle_collision"][0]
         self.assertFalse(hit.detail["at_fault"])
 
+    def test_contact_keeps_first_classification(self):
+        # A faster car rear-ends a slowly moving ego, then slides alongside it.
+        ego = self.box(20, 0)
+        first = self.checker.check(1.0, 4, ego, ego, 2.0,
+                                   {"npc": (self.box(14, 0.5), 8.0)}, {"npc": (self.box(16, 0.5), 8.0)})
+        hit = [e for e in first if e.type == "vehicle_collision"][0]
+        self.assertEqual(hit.detail["side"], "rear")
+        self.assertFalse(hit.detail["at_fault"])
+        later = self.checker.check(1.25, 5, ego, ego, 2.0,
+                                   {"npc": (self.box(16, 0.5), 8.0)}, {"npc": (self.box(19.5, 1.0), 8.0)})
+        hit = [e for e in later if e.type == "vehicle_collision"][0]
+        self.assertEqual(hit.detail["side"], "rear")
+        self.assertFalse(hit.detail["at_fault"])
+        # Separation ends the contact; a new one is classified afresh.
+        self.checker.check(1.5, 6, ego, ego, 2.0, {}, {"npc": (self.box(40, 0), 8.0)})
+        new = self.checker.check(1.75, 7, self.box(20, 0), self.box(22, 0), 8.0,
+                                 {"npc": (self.box(25, 0), 0.0)}, {"npc": (self.box(25, 0), 0.0)})
+        self.assertTrue([e for e in new if e.type == "vehicle_collision"][0].detail["at_fault"])
+
 
 class BicycleTest(unittest.TestCase):
     def test_braking_stops_instead_of_reversing(self):

@@ -138,7 +138,7 @@ def _polyline_length(points) -> float:
                for a, b in zip(points, points[1:]))
 
 
-def _ego_route(lanes: list[dict], reference: list[list[float]]) -> list[str]:
+def _ego_route_greedy(lanes: list[dict], reference: list[list[float]]) -> list[str]:
     """Map-match the logged route onto the directed nuScenes lane graph."""
     by_token = {lane["token"]: lane for lane in lanes}
     ref = np.asarray(reference, dtype=np.float64)
@@ -173,6 +173,103 @@ def _ego_route(lanes: list[dict], reference: list[list[float]]) -> list[str]:
     if len(path) < 3:
         raise RuntimeError(f"failed to map-match scene route; got {path}")
     return path
+
+
+def _ego_route(lanes: list[dict], reference: list[list[float]]) -> list[str]:
+    """Map-match the logged route onto the directed nuScenes lane graph.
+
+    The start lane is the one whose centreline passes closest to the first
+    logged pose with a matching heading (the ego often starts in the middle of
+    a long lane).  At each junction the successor that follows the *remaining*
+    part of the logged route best is taken.  The match is accepted when it is
+    long enough to seed the LimSim vehicles, however many lanes that takes.
+    """
+    by_token = {lane["token"]: lane for lane in lanes}
+    ref = np.asarray(reference, dtype=np.float64)
+    ref_len = _polyline_length(ref.tolist())
+
+    def dense(token: str) -> np.ndarray:
+        points = np.asarray(by_token[token]["centerline"], dtype=np.float64)
+        out = [points[0]]
+        for a, b in zip(points[:-1], points[1:]):
+            n = max(1, int(np.ceil(np.linalg.norm(b - a) / 1.0)))
+            out += [a + (b - a) * k / n for k in range(1, n + 1)]
+        return np.asarray(out)
+
+    def heading_at(points: np.ndarray, i: int) -> np.ndarray:
+        a, b = points[max(i - 1, 0)], points[min(i + 1, len(points) - 1)]
+        h = b - a
+        return h / max(float(np.linalg.norm(h)), 1e-9)
+
+    k0 = min(len(ref) - 1, max(1, int(np.searchsorted(np.cumsum(np.r_[0, np.linalg.norm(np.diff(ref, axis=0), axis=1)]), 4.0))))
+    ref_heading = ref[k0] - ref[0]
+    ref_heading /= max(float(np.linalg.norm(ref_heading)), 1e-9)
+    head = ref[: max(k0 * 4, 2)]                      # roughly the first 15 m of the logged route
+
+    def start_score(lane: dict) -> float:
+        pts = dense(lane["token"])
+        d = np.linalg.norm(pts - ref[0], axis=1)
+        i = int(d.argmin())
+        alignment = float(heading_at(pts, i) @ ref_heading)
+        follow = float(np.sqrt(((head[:, None] - pts[None]) ** 2).sum(-1)).min(1).mean())
+        return float(d[i]) + 0.5 * follow + 10.0 * max(0.0, 0.8 - alignment)
+
+    current = min(lanes, key=start_score)["token"]
+    path, visited = [], set()
+    progress = 0                                       # index into ref already explained by the path
+    while current not in visited:
+        visited.add(current)
+        path.append(current)
+        pts = dense(current)
+        dist_end = np.linalg.norm(ref[progress:] - pts[-1], axis=1)
+        progress = progress + int(dist_end.argmin())
+        if sum(_polyline_length(by_token[t]["centerline"]) for t in path) > 190.0:
+            break
+        outgoing = [token for token in by_token[current]["outgoing"]
+                    if token in by_token and token not in visited]
+        if not outgoing:
+            break
+        ahead = ref[progress:]
+        if len(ahead) < 2:
+            ahead = ref[-2:]
+
+        def continuation_score(token: str) -> float:
+            cand = dense(token)
+            cand = cand[: max(2, min(len(cand), 25))]  # the first ~25 m decide the branch
+            return float(np.sqrt(((cand[:, None] - ahead[None]) ** 2).sum(-1)).min(1).mean())
+
+        best = min(outgoing, key=continuation_score)
+        if continuation_score(best) > 3.0 and _polyline_length(ahead.tolist()) > 25.0:
+            break                                      # lane graph leaves the logged route here
+        current = best
+    length = sum(_polyline_length(by_token[t]["centerline"]) for t in path)
+    if length < 50.0:                                  # LimSim seeds vehicles up to 43 m along the route
+        try:                                           # e.g. roundabouts: fall back to the plain greedy walk
+            greedy = _ego_route_greedy(lanes, reference)
+            if sum(_polyline_length(by_token[t]["centerline"]) for t in greedy) >= 50.0:
+                return greedy
+        except RuntimeError:
+            pass
+        raise RuntimeError(f"failed to map-match scene route ({length:.0f} m matched, "
+                           f"{ref_len:.0f} m logged); got {path}")
+    return path
+
+
+def _arc_position(polyline, point) -> float:
+    """Arc length along ``polyline`` of the projection of ``point``."""
+    line = np.asarray(polyline, dtype=np.float64)[:, :2]
+    p = np.asarray(point, dtype=np.float64)[:2]
+    best, best_d, s = 0.0, float("inf"), 0.0
+    for a, b in zip(line[:-1], line[1:]):
+        seg = b - a
+        length = float(np.hypot(*seg))
+        if length > 0:
+            t = float(np.clip(np.dot(p - a, seg) / length ** 2, 0.0, 1.0))
+            d = float(np.hypot(*(a + t * seg - p)))
+            if d < best_d:
+                best, best_d = s + t * length, d
+        s += length
+    return best
 
 
 def export(payload: dict, output_dir: Path, netconvert: str,
@@ -255,9 +352,15 @@ def export(payload: dict, output_dir: Path, netconvert: str,
     ET.SubElement(routes, "vType", id="aether_car", accel="2.6", decel="4.5",
                   sigma="0", length="4.5", width="1.85", minGap="2.5",
                   maxSpeed="13.9", carFollowModel="IDM")
+    # Spawn offsets are relative to the ego, which need not sit at the start
+    # of the first matched lane (nuPlan lanes are long and often begin well
+    # behind the first logged pose).
+    ego_s = _arc_position(by_token[matched_route[0]]["centerline"],
+                          payload["traffic_link"]["centerline"][0]) if matched_route else 0.0
     vehicle_specs = (("ego", 0.0, 2.0), ("bg-001", 12.0, 4.5),
                      ("bg-002", 27.0, 5.0), ("bg-003", 43.0, 5.5))
     for vehicle_id, route_offset, speed in vehicle_specs:
+        route_offset += ego_s
         cumulative, edge_index = 0.0, 0
         while (edge_index + 1 < len(route_lengths)
                and cumulative + route_lengths[edge_index] <= route_offset):

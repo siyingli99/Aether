@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-AETHER 用来在真实道路场景里闭环测试端到端自动驾驶算法（UniAD、VAD、LTF、VLA 模型，或者你自己的）。场景是用三维高斯重建出来的，算法看到的是接近真实的相机（和激光雷达）画面。背景车交给交通仿真来开：LimSim/SUMO、内置的 IDM，或者你自己写的模型都可以。
+AETHER 用来在真实道路场景里闭环测试端到端自动驾驶算法（UniAD、VAD、LTF、VLA 模型，或者你自己的）。场景是用三维高斯重建出来的，算法看到的是接近真实的相机画面，激光雷达点云也从同一套高斯渲染出来。背景车交给交通仿真来开：LimSim/SUMO、内置的 IDM、让场景里原本录到的车对主车做出反应，或者你自己写的模型都可以。任何场景里都能加行人和骑车的人，可以按脚本走，也可以作为智能体自己观察主车和车流、自己做决定。
 
 每跑一次都会得到一段鸟瞰图（BEV）视频和每辆车的轨迹表，可以当普通交通仿真的结果来分析。
 
@@ -22,6 +22,7 @@ AETHER 用来在真实道路场景里闭环测试端到端自动驾驶算法（U
 - [输出文件](#输出文件)
 - [接入自己的算法](#接入自己的算法)
 - [接入交通流模型](#接入交通流模型)
+- [行人和骑车人](#行人和骑车人)
 - [场景配置文件](#场景配置文件)
 - [Studio](#studio)
 - [仿真是怎么做的](#仿真是怎么做的)
@@ -40,7 +41,7 @@ pip install -e third_party/drivestudio/third_party/smplx
 export PYTHONNOUSERSITE=1          # 免得 ~/.local 里的 torch 混进来
 ```
 
-下载两个演示场景（nuScenes 的 scene-0383 和 scene-0106，带地图、SUMO 路网和两辆 [3DRealCar](https://xiaobiaodu.github.io/3drealcar/) 车辆模型）：
+下载演示数据：两个 nuScenes 场景（scene-0383 和 scene-0106，带地图和 SUMO 路网）、两辆 [3DRealCar](https://xiaobiaodu.github.io/3drealcar/) 车辆模型、从 scene-0383 重建里抠出来的行人，以及 [uCO3D](https://uco3d.github.io/) 的自行车、滑板车和摩托车（约 700 MB）：
 
 ```bash
 huggingface-cli login
@@ -63,6 +64,9 @@ python -m aether run configs/scenarios/nuscenes-0383.yaml --agent replay --no-re
 | UniAD | `--agent uniad` | 见 [UniAD](#uniad) |
 | Difix3D | 修复渲染图像（`refine.enabled: true`） | 已经放在 `third_party/difix3d` 里，权重第一次用时自动下载 |
 | SUMO `netconvert` | 给新场景生成地图 | `pip install eclipse-sumo` |
+| SMPL 人体模型 | 行人和骑车人 | 在 [smpl.is.tue.mpg.de](https://smpl.is.tue.mpg.de/) 注册后下载，把 `SMPL_NEUTRAL.pkl` 放进 `third_party/drivestudio/smpl_models/` |
+| 步态库 | 会交互的行人和骑车人（`pedestrians.model: aether`） | 用 [AMASS](https://amass.is.tue.mpg.de/) 的 CMU 数据生成，见[行人和骑车人](#行人和骑车人) |
+| BEDLAM 人物 | 真实贴图的行人资产 | `python -m aether.tools.bedlam_pedestrians`，见[行人和骑车人](#行人和骑车人) |
 
 ## 跑闭环仿真
 
@@ -71,6 +75,8 @@ python -m aether run configs/scenarios/nuscenes-0383.yaml --agent uniad
 python -m aether run configs/scenarios/nuscenes-0106.yaml --agent vad --cuda 1
 python -m aether run configs/scenarios/nuscenes-0383-idm.yaml --agent replay --steps 20 --no-refine
 python -m aether run my.yaml --agent uniad --set traffic.max_vehicles=5 --set sim.dt=0.5
+python -m aether run configs/scenarios/nuscenes-0383-pedestrian.yaml --agent uniad   # 有行人横穿
+python -m aether run configs/scenarios/nuscenes-0106-reactive.yaml --agent vad       # 录制的车会对主车做出反应
 ```
 
 `--agent` 可以填 `configs/agents/` 里的适配器（`uniad`、`vad`、`ltf`、`vla`、`gaussianfusion`）、`replay`，或者你自己的类，写成 `模块:类名` / `文件.py:类名`。`python -m aether agents` 可以看有哪些。
@@ -81,6 +87,16 @@ python -m aether run my.yaml --agent uniad --set traffic.max_vehicles=5 --set si
 python -m aether bench configs/benchmarks/nuscenes-demo.yaml --agents uniad,vad
 python -m aether eval outputs/runs/<run>        # 用 CSV 重新算一遍指标
 ```
+
+想知道危险最晚出现到什么程度算法还能应付，可以把危险的某个参数扫一遍，每个取值生成一个场景、跑一次闭环：
+
+```bash
+python -m aether.eval.boundary configs/scenarios/nuscenes-0383-replay.yaml --agent uniad \
+  --arrival-ttc 0.5 1.0 1.5 2.0 3.0 --at 30 --asset data/assets/pedestrians/nuscenes-0383_00 \
+  --steps 60 --out outputs/boundary/0383-uniad
+```
+
+`summary.json` 里有 `boundary`（从这个取值往上每次都不撞）、`safe_auc`（扫描范围里不撞的比例）、平均驾驶得分和离行人最近的距离。`--ttc`、`--distance` 扫的是另外两种触发方式。
 
 ## 输出文件
 
@@ -93,8 +109,8 @@ python -m aether eval outputs/runs/<run>        # 用 CSV 重新算一遍指标
 | `trajectories_fcd.xml` | 10 Hz 轨迹的 SUMO FCD 格式，`sumo-gui` 和 SUMO/LimSim 的工具能直接打开 |
 | `events.csv` | 碰撞、驶出道路、开出场景 |
 | `metrics.json` | 评分（见[评测指标](#评测指标)） |
-| `videos/bev.mp4` | 鸟瞰图，20 fps |
-| `videos/cameras.mp4` | 算法每一步实际看到的画面 |
+| `videos/bev.mp4` | 鸟瞰图，20 fps；会画出行人和骑车人，算法用激光雷达时也会画出点云 |
+| `videos/cameras.mp4` | 算法每一步实际看到的画面，按相机安装方向拼成环视并标好相机名 |
 | `videos/overview.mp4` | 上面两个并排 |
 | `run.json`、`logs/steps.jsonl` | 运行配置；每一步的控制量、规划轨迹和耗时 |
 | `agent/` | 算法自己的日志和文件（UniAD 还会存一段它自己的可视化：`agent/uniad/video.mp4`） |
@@ -124,10 +140,10 @@ python -m aether eval outputs/runs/<run>        # 用 CSV 重新算一遍指标
 | 输入 | 说明 |
 |---|---|
 | 图像 | 每个相机一张 `uint8 [H, W, 3]` RGB 图（开了 Difix 就是修复后的） |
-| 内外参 | 对应图像尺寸的 `K`；相机到车辆的位姿（车辆坐标原点在后轴，x 前、y 左、z 上） |
+| 内外参 | 对应图像尺寸的 `K`；相机到车辆的位姿（车辆坐标原点在后轴，x 前、y 左、z 上）。默认用数据集自己的标定，也就是算法训练时用的那套（`agent.extrinsics: rig`） |
 | 主车状态 | 速度、加速度、方向盘转角、横摆角速度、位姿 |
-| 导航指令 | `0` 右转，`1` 左转，`2` 直行 |
-| 激光雷达（可选） | `float32 [N, 4]` 点云 |
+| 导航指令 | `0` 右转，`1` 左转，`2` 直行，生成规则和 nuScenes 标签一致（见[场景配置文件](#场景配置文件)里的 `navigation`） |
+| 激光雷达（可选） | `float32 [N, 4]` 点云，从场景渲染（见[激光雷达](#激光雷达)） |
 
 算法返回**轨迹点**：`N × 2` 个点，每隔 `dt`（默认 0.5 s）一个，坐标系自己声明。也可以直接返回控制量（加速度和转角变化率）。
 
@@ -249,7 +265,7 @@ python -m aether run configs/scenarios/nuscenes-0383.yaml --agent my_agents.py:K
 | 算法 | 仓库（和 AETHER 放同一级） | 相机 | 激光雷达 | 规划输出 |
 |---|---|---|---|---|
 | `uniad` | 已内置：`third_party/uniad_sim` | 6 | – | lidar · rfu · 0.5 s |
-| `vad` | `VAD_SIM`（`tools/e2e.sh`） | 6 | – | lidar · rfu · 0.5 s |
+| `vad` | `VAD_SIM`（`scripts/agents/vad_eval.sh`，模型以评估模式运行） | 6 | – | lidar · rfu · 0.5 s |
 | `ltf` | `NAVSIM`（`ltf_e2e.sh`，Latent TransFuser） | 前 3 | ✓ | rear_axle · rfu · 0.5 s |
 | `vla` | `Impromptu-VLA`（`tools/e2e.sh`，Qwen2.5-VL） | 前 3 | – | rear_axle · rfu · 0.5 s |
 | `gaussianfusion` | `GaussianFusion`（`tools/e2e.sh`） | 4 | ✓ | rear_axle · rfu · 0.5 s |
@@ -319,6 +335,7 @@ traffic:
 |---|---|
 | `limsim` | 在场景路网上跑 LimSim（SUMO），自动启动 |
 | `idm` | 沿地图车道的 IDM 跟驰，例如 `{type: idm, count: 3, desired_speed: 10}` |
+| `reactive` | 场景里原本录到的车，保留重建出来的外观：每辆车按录制的路线和速度走，前面有主车或别的车挡路时用 IDM 刹车，让开后再追回原来的时间线；车不够时在地图车道上补 IDM 车，保证 `radius` 米内至少有 `min_vehicles` 辆，例如 `{type: reactive, min_vehicles: 5, radius: 40, max_extra: 6}` |
 | `replay` | 回放 JSON 文件里的轨迹 |
 | `external` | 任何会说下面这套 TCP 协议的程序 |
 | `class` | 你自己的 `TrafficModel` |
@@ -354,6 +371,62 @@ traffic:
 
 单独控制的车可以和交通流模型一起用。这些车不会自己避让，所以别让它们的路线交叉。想让原录制里的某辆车动起来、而不是换成三维车辆模型，加一句 `render: {original: RigidNodes/3}`。
 
+## 行人和骑车人
+
+任何场景里都能加行人，以及骑自行车、滑板车或摩托车的人（需要 SMPL 人体模型，见[按需安装](#按需安装)）。他们用高斯资产渲染进相机画面和激光雷达点云，脚踩在重建的地面上，也参与碰撞检测和评分。
+
+```yaml
+pedestrians:
+  assets: [data/assets/pedestrians/nuscenes-0383_00]   # 人
+  vehicles: [data/assets/bikes/uco3d_bicycle_02]       # 可以骑的两轮车
+  motion: procedural                                   # 或者一个步行片段 .npz / 一个片段目录
+  walkers:
+    - {id: crossing, asset: 0, path: [[38.3, 11.0], [26.3, 12.4]], speed: 1.4, trigger: {arrival_ttc: 2.0}}
+    - {id: cyclist, asset: 0, vehicle: 0, path: [[27, -14], [19.5, 15]], speed: 4.0, trigger: {ttc: 4.3}}
+```
+
+路径用道路坐标系。默认的 `model: scripted` 下，行人在第一个路径点等着，触发后按固定速度走完（或骑完）路径：
+
+| 触发方式 | 什么时候出发 |
+|---|---|
+| `{ttc: s}` | 主车（按当前速度）离冲突点还有 `s` 秒时 |
+| `{arrival_ttc: s}` | 提前出发，让行人*到达*冲突点时主车离它正好 `s` 秒（NCAP 横穿测试的计时方式），所以 `s` 就是留给算法的反应时间 |
+| `{distance: m}` | 主车离冲突点还有 `m` 米时 |
+| 不设 | 第 `start` 秒 |
+
+冲突点是路径和录制路线的交点（也可以用 `conflict: [x, y]` 指定）。按主车状态触发，不管算法开多快，遇到的危险都一样难。
+
+`model: aether` 时行人是智能体。每一步他们看到的是主车和其他车*当前*的状态（有反应延迟，注意力也可以设成有限的），自己决定：走到路边、等待、找空当过马路、犹豫、跑过去或者退回去；骑车的人会让行、停下单脚撑地、再重新出发。过街时接受空当的规律是在 nuScenes 的进入道路决策上拟合的。身体动作在 AMASS 步态库上做动作匹配，脚落地不打滑；骑车的人在车上用腿和手臂的 IK 求解，会蹬踏板，转弯时会压弯。
+
+```yaml
+pedestrians:
+  model: aether
+  gait_db: data/vru/gaitdb.npz
+  walkers:
+    - {id: pedestrian, asset: 0, path: [[24.7, -8.9], [24.7, -4.9], [21.7, 6.7]], speed: 1.3, seed: 0,
+       behavior: {attentive: false}}          # 只是偶尔看一眼来车
+```
+
+现成的例子：`configs/scenarios/nuscenes-0383-pedestrian.yaml`、`-cyclist.yaml` 和 `-vru.yaml`。`python -m aether.tools.make_ped_scenario` 可以在任意场景配置上生成一个横穿场景。
+
+**资产。** 演示数据里有从 scene-0383 重建出来的行人和 uCO3D 两轮车。还可以这样生成更多：
+
+```bash
+# 从任意重建场景里抠出行人（至少 10 帧可见的 SMPLNodes）
+python -m aether.tools.extract_pedestrians nuscenes-0240 --min-frames 10
+# 用 BEDLAM 贴图生成真实贴图的行人（非商业许可，不能再分发）
+python -m aether.tools.bedlam_pedestrians --uv <SMPL UV 贴图 .npz> --bedlam <BEDLAM 根目录> --count 24
+# uCO3D 的自行车、滑板车和摩托车（CC BY 4.0）
+python -m aether.tools.uco3d_vehicles --root <uCO3D 根目录> --uco3d-repo <uco3d 仓库> --per-category 8
+# 步行片段：来自 AMASS，或者来自 nuScenes 里的行人
+python -m aether.tools.build_amass_motions <AMASS>/CMU --out data/assets/pedestrians/motions_amass
+python -m aether.tools.build_pedestrian_motions --out data/assets/pedestrians/motions
+# model: aether 用的步态库（AMASS CMU，SMPL+H）
+python -m aether.vru.gait build <AMASS>/CMU --out data/vru/gaitdb.npz
+```
+
+AMASS 和 BEDLAM 不允许再分发，所以它们的衍生数据不在演示数据里，请按各自的许可证到官网下载。
+
 ## 场景配置文件
 
 ```yaml
@@ -372,11 +445,18 @@ traffic:
   model: {type: limsim, port: 8766}
 refine: {enabled: true, required: true}       # 对每张输入算法的图像做 Difix 修复
 termination: {stop_on: [vehicle_collision, static_collision, off_scene], at_fault_only: false}
+pedestrians: {walkers: []}                    # 见“行人和骑车人”
+navigation: {mode: aligned}                   # 导航指令怎么生成（见下文）
+lidar: {required_source: auto}                # auto | v2 | splatad | depth（见“激光雷达”）
 output: {bev_fps: 20, trajectory_hz: 10, videos: true}
-agent: {name: uniad, cuda: "0"}               # --agent 的默认值
+agent: {name: uniad, cuda: "0", extrinsics: rig}   # --agent 的默认值
 ```
 
 `extends: other.yaml` 可以继承另一个配置。字段名写错会直接报错，不会被悄悄忽略。
+
+`navigation.mode: aligned`（默认）按 nuScenes 标签的规则生成导航指令：看主车按当前速度 3 s 后会到哪，横向偏移超过 2 m 才算转弯，所以主车停着时拿到的是“直行”，和训练时一样；再加一点迟滞，过弯时指令不会来回跳。`logged_frames` 则是沿录制的时间线往前看。
+
+`ego.start_offset: {lateral: 米, yaw_deg: 度}` 让起点偏离录制的位姿，`ego.start_noise` 再加一个按种子生成的随机扰动（`sim.seed: 0` 时不加）。
 
 车型在 `configs/vehicles/` 里：`renault_zoe`（nuScenes）、`chrysler_pacifica`（PandaSet）和通用的 `sedan`。车型决定了车的尺寸、轴距、加速和转向极限，还有相机装在哪。
 
@@ -388,7 +468,8 @@ agent: {name: uniad, cuda: "0"}               # --agent 的默认值
 python -m aether studio            # http://127.0.0.1:8765
 ```
 
-- **Scenario**：选场景、选算法；在车道上放车、拖动调整位置；还能挪主车起点、选交通流模型、设什么情况下停止，最后可以导出成 YAML。
+- **Scenario**：选场景、选算法；在车道上放车、拖动调整位置。行人也一样放（画路径、选触发方式），还可以让他骑自行车、滑板车或摩托车。还能挪主车起点、选交通流模型和图像修复模型、设什么情况下停止，最后可以导出成 YAML。
+- **Tests**：安全边界测试族（一个危险参数扫很多次）和它们的结果。
 - **Live**：边跑边看鸟瞰图、相机画面和日志。
 - **Results**：每次运行的分数、事件、视频，所有文件都能下载。
 
@@ -402,7 +483,23 @@ python -m aether studio            # http://127.0.0.1:8765
 
 ### 路面
 
-重建结果里没有现成的路面，AETHER 会结合录制时的行驶轨迹和周围重建出的路面，为每个场景估一个地面（缓存在 `data/scenes/<id>/cache/ground.npz`）。路沿、绿化带、树冠会被过滤掉，坡度最大按 10 % 算。所有车都贴着这个地面走，上下坡跟得上，也不会飘起来或陷下去。
+重建结果里没有现成的路面，AETHER 会结合录制时的行驶轨迹和相机实际看到的路面，为每个场景估一个地面（缓存在 `data/scenes/<id>/cache/ground.npz`）。路沿、绿化带、树冠会被过滤掉，坡度最大按 10 % 算。车、行人和两轮车都贴着这个地面走，上下坡跟得上，也不会飘起来或陷下去。
+
+主车车身会随四个轮子下的路面起伏、随刹车和转弯俯仰侧倾（悬架滤波，`ego.suspension`），相机跟着车身动，所以画面既不会死板地保持水平，也不会抖。
+
+### 激光雷达
+
+激光雷达点云和相机画面从同一套摆好位姿的高斯渲染出来，所以插入的车、行人和两轮车在两种传感器里都看得到。LiDAR v2 头在场景的相机重建之上学习每个高斯的激光雷达特征和一个射线解码器（距离、强度、丢点，丢点阈值在训练用的扫描上标定）。场景 checkpoint 旁边有 `lidar_v2.pt` 时会自动使用；没有的话依次退回到 SplatAD 附加模型、渲染深度。设 `lidar.required_source: v2` 的话，用不上 v2 就直接报错，不会悄悄退回。
+
+```bash
+python aether/train/lidar_v2_phase.py --config_file third_party/drivestudio/configs/omnire.yaml \
+  --resume_from data/scenes/pandaset-120/recon/checkpoint.pth \
+  --output_root outputs/lidar_v2 --project pandaset-120 --run_name v2 --num_iters 6000 --freeze_geometry \
+  dataset=pandaset/6cams data.data_root=data/pandaset/processed data.scene_idx=120
+cp outputs/lidar_v2/pandaset-120/v2/lidar_v2.pt data/scenes/pandaset-120/recon/
+```
+
+加 `--freeze_geometry` 时相机重建一个比特都不变。训练结束会在留出的扫描上评估（`eval.json`）。PandaSet 要先跑 `python -m aether.tools.pandaset_lidar_gt <场景> --raw <PandaSet 原始数据> --processed data/pandaset/processed`：官方发布的激光雷达位姿并不是传感器位姿，这个工具会写出校正过的 Pandar64 扫描供训练使用。
 
 ### 各数据集
 
@@ -419,7 +516,7 @@ UniAD、VAD 是在 nuScenes 上训练的，到 PandaSet 和 nuPlan 上看到的�
 
 | 事件 | 什么时候触发 |
 |---|---|
-| `vehicle_collision` | 主车和别的车的包围盒重叠。日志里会记录是谁的责任：主车停着或者被追尾就不算主车的。 |
+| `vehicle_collision` | 主车和别的车、行人或骑车人的包围盒重叠。日志里会记录最先碰到的是哪一侧、是谁的责任：主车停着或者被追尾就不算主车的。 |
 | `static_collision` | 主车撞上场景里的东西：建筑、杆子、路沿、停着的车 |
 | `off_road` | 主车有一个角超出可行驶区域 0.3 m 以上 |
 | `off_scene` | 主车开到了没有重建的地方，画面已经没有参考意义 |
@@ -437,8 +534,10 @@ UniAD、VAD 是在 nuScenes 上训练的，到 PandaSet 和 nuPlan 上看到的�
 | EP | 主车开了多远，和录制时比 |
 | RC | 录制路线走完了多少 |
 | score | NC × DAC × (5·TTC + 2·C + 5·EP) / 12 |
+| driving_score | RC × 每个事件一个惩罚系数：主车责任撞行人 0.50、撞车 0.60、撞场景 0.65；开出道路 0.70；偏离路线 0.70（Bench2Drive 的算法） |
+| pedestrian_collisions、min_pedestrian_distance_m | 撞到行人和骑车人的次数，以及离他们最近的距离 |
 
-这套指标参照 NAVSIM/nuPlan 的 PDM 分数。适合在 AETHER 上比较不同算法，但不要拿去和 NAVSIM 排行榜上的数字直接比。
+`score` 参照 NAVSIM/nuPlan 的 PDM 分数。这些指标适合在 AETHER 上比较不同算法，但不要拿去和 NAVSIM 或 Bench2Drive 排行榜上的数字直接比。
 
 ## 导入自己的场景
 
@@ -474,9 +573,13 @@ python -m aether map nuplan-0038 --nuplan-maps /data/nuplan/maps --location us-n
 
 想调 LimSim 的车流量，改 `map/routes.rou.xml`。
 
+要用激光雷达的话，在新场景上训练 LiDAR v2 头（见[激光雷达](#激光雷达)）。
+
+Difix 图像修复模型可以在自己的场景上微调：`python -m aether.refine.make_difix_pairs` 把训练相机的渲染图和录制的真实图配成对，`python aether/refine/finetune_difix.py --pairs data/difix_pairs/pairs.json --out outputs/difix_ft/run1` 用官方 [Difix3D](https://github.com/nv-tlabs/Difix3D) 训练代码（克隆到 `third_party/Difix3D_train`）在发布的模型上微调。用的时候设 `refine.model: outputs/difix_ft/run1/diffusers`。
+
 做新的三维车辆模型：`python tools/build_vehicle_asset.py --input <3DRealCar 序列> --output data/assets/vehicles/<名称>`。
 
-激光雷达相关的工具在 `aether/train/`、`aether/refine/` 和 `aether/tools/`，用法写在各脚本开头的说明里。
+激光雷达、行人和图像修复相关的工具在 `aether/train/`、`aether/refine/`、`aether/tools/` 和 `aether/vru/`，用法写在各脚本开头的说明里。
 
 ## 许可证
 

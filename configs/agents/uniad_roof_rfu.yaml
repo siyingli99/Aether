@@ -1,0 +1,36 @@
+name: uniad
+title: UniAD
+description: 'Training-coordinate origin hypothesis: roof-height median from onlynuScenes0654/0960calibration.
+  Horizontalorigin, physicalsensors/images, frozenweights and predictiontiming unchanged.
+  Points/extrinsics share one explicit modelreference. No outputspeed selection or
+  ranking claim.'
+command:
+- bash
+- ${AETHER_ROOT}/third_party/uniad_sim/tools/e2e.sh
+- ${cuda}
+- ${workdir}
+env:
+  PYTHONUNBUFFERED: '1'
+  UNIAD_VIS: ${UNIAD_VIS}
+ready:
+- ready for
+protocol: tuple
+input:
+  image_color_order: RGB
+  cameras:
+  - CAM_FRONT
+  - CAM_FRONT_RIGHT
+  - CAM_FRONT_LEFT
+  - CAM_BACK
+  - CAM_BACK_LEFT
+  - CAM_BACK_RIGHT
+  image_size:
+  - 800
+  - 450
+  lidar: false
+  lidar_reference: body_rfu
+  model_reference_height_m: 1.8256909068036533
+output:
+  dt: 0.5
+  frame: lidar
+  axes: rfu

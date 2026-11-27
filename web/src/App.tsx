@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useState } from 'react'
-import { BarChart3, Car, Crosshair, Layers, Map as MapIcon, MousePointer2, Navigation, Play, Plus, Radio, Scan } from 'lucide-react'
+import { BarChart3, Car, Crosshair, FlaskConical, Layers, Map as MapIcon, MousePointer2, Navigation, PersonStanding, Play, Plus, Radio, Scan } from 'lucide-react'
 import { api } from './api'
 import Inspector from './Inspector'
 import LiveView from './LiveView'
 import MapEditor, { type Selection, type Tool } from './MapEditor'
 import Results from './Results'
 import Settings from './Settings'
+import Tests from './Tests'
 import { initialState, nearestLaneHeading, toScenario, type EditorState } from './scenario'
-import type { Catalog, Job, PlacedVehicle, SceneDetail } from './types'
+import type { Catalog, Job, PlacedVehicle, PlacedWalker, SceneDetail } from './types'
 
-type View = 'scenario' | 'live' | 'results'
+type View = 'scenario' | 'live' | 'results' | 'tests'
 const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`
 
 export default function App() {
@@ -23,6 +24,7 @@ export default function App() {
   const [fit, setFit] = useState(0)
   const [job, setJob] = useState<Job | null>(null)
   const [focusRun, setFocusRun] = useState<string | null>(null)
+  const [testsWalker, setTestsWalker] = useState<string | null>(null)
   const [notice, setNotice] = useState<{ kind: 'info' | 'error'; text: string } | null>(null)
 
   useEffect(() => {
@@ -38,7 +40,9 @@ export default function App() {
     try {
       const detail = await api.scene(id)
       setScene(detail)
-      setState(prev => ({ ...initialState(c, detail, id), agent: prev?.agent ?? 'replay', cuda: prev?.cuda ?? '0' }))
+      setState(prev => ({ ...initialState(c, detail, id), agent: prev?.agent ?? 'replay', cuda: prev?.cuda ?? '0',
+                          refine: prev?.refine ?? false, refineModel: prev?.refineModel ?? 'nvidia/difix',
+                          lidarRefine: prev?.lidarRefine ?? true, pedMotion: prev?.pedMotion ?? initialState(c, detail, id).pedMotion }))
       setSelection(null)
     } catch (e) { setNotice({ kind: 'error', text: (e as Error).message }) }
   }
@@ -47,6 +51,20 @@ export default function App() {
   const updateVehicle = (id: string, patch: Partial<PlacedVehicle>) => {
     setState(s => s && { ...s, placed: s.placed.map(v => v.id === id ? { ...v, ...patch } : v) })
     if (patch.id && selection?.kind === 'vehicle' && selection.id === id) setSelection({ kind: 'vehicle', id: patch.id })
+  }
+
+  const updateWalker = (id: string, patch: Partial<PlacedWalker>) => {
+    setState(s => s && { ...s, walkers: s.walkers.map(w => w.id === id ? { ...w, ...patch } : w) })
+    if (patch.id && selection?.kind === 'walker' && selection.id === id) setSelection({ kind: 'walker', id: patch.id })
+  }
+  const addWalker = (at: number) => {
+    if (!state || !catalog) return
+    let n = state.walkers.length + 1, id = `ped${n}`
+    while (state.walkers.some(w => w.id === id)) id = `ped${++n}`
+    const asset = catalog.pedestrian_assets[(n - 1) % Math.max(1, catalog.pedestrian_assets.length)]?.name ?? ''
+    update({ walkers: [...state.walkers, { id, asset, at: Math.round(at), side: 'right', halfWidth: 6, speed: 1.4,
+                                           trigger: 'arrival_ttc', value: 1.5 }] })
+    setSelection({ kind: 'walker', id }); setTool('select')
   }
 
   const egoPose = useMemo(() => state?.egoStart ?? scene?.ego_start ?? { x: 0, y: 0, yaw: 0 }, [state?.egoStart, scene])
@@ -84,6 +102,17 @@ export default function App() {
     } catch (e) { setNotice({ kind: 'error', text: (e as Error).message }) }
   }
 
+  async function startFamily(walker: string, parameter: string, values: number[], name: string) {
+    if (!state) return
+    try {
+      const scenario = toScenario(state)
+      const check = await api.validate(scenario)
+      if (!check.valid) { setNotice({ kind: 'error', text: check.errors?.map(e => `${e.loc.join('.')}: ${e.msg}`).join('; ') ?? 'invalid' }); return }
+      const started = await api.family(scenario, state.agent, state.cuda, { walker, parameter, values, name })
+      setJob(started); setView('live'); setNotice(null)
+    } catch (e) { setNotice({ kind: 'error', text: (e as Error).message }) }
+  }
+
   if (!catalog || !state || !scene) {
     return <div className="boot"><div className="logo">Æ</div><p>{notice?.text ?? 'Connecting to AETHER…'}</p></div>
   }
@@ -96,6 +125,7 @@ export default function App() {
           <button className={view === 'scenario' ? 'active' : ''} onClick={() => setView('scenario')}><MapIcon size={15} />Scenario</button>
           <button className={view === 'live' ? 'active' : ''} onClick={() => setView('live')}><Radio size={15} />Live{job?.status === 'running' && <i className="pulse" />}</button>
           <button className={view === 'results' ? 'active' : ''} onClick={() => setView('results')}><BarChart3 size={15} />Results</button>
+          <button className={view === 'tests' ? 'active' : ''} onClick={() => setView('tests')}><FlaskConical size={15} />Tests</button>
         </nav>
         <div className="run-controls">
           <label className="select-pill"><span>Scene</span>
@@ -141,11 +171,18 @@ export default function App() {
               onClick={() => setSelection({ kind: 'vehicle', id: v.id })}><Car size={14} />{v.id}<em>{v.controller === 'constant' ? `${v.speed} m/s` : v.controller}</em></button>)}
             {!state.placed.length && <p className="muted small">None — background traffic only.</p>}
           </div>
+          <div className="placed-list">
+            <span className="eyebrow">Pedestrians ({state.walkers.length})</span>
+            {state.walkers.map(w => <button key={w.id} className={selection?.kind === 'walker' && selection.id === w.id ? 'active' : ''}
+              onClick={() => setSelection({ kind: 'walker', id: w.id })}><PersonStanding size={14} />{w.id}<em>{w.at.toFixed(0)} m · {w.trigger === 'start' ? `t=${w.value}s` : `${w.trigger.replace('_', ' ')} ${w.value}`}</em></button>)}
+            {!state.walkers.length && <p className="muted small">None — use <b>Add pedestrian</b> and click on the route.</p>}
+          </div>
         </aside>
         <main className="canvas">
           <div className="toolbar">
             <button className={tool === 'select' ? 'active' : ''} onClick={() => setTool('select')} title="Select / move (V)"><MousePointer2 size={16} /></button>
             <button className={tool === 'add' ? 'active' : ''} onClick={() => setTool('add')} title="Add vehicle (A)"><Plus size={16} /><span>Add vehicle</span></button>
+            <button className={tool === 'ped' ? 'active' : ''} onClick={() => setTool('ped')} title="Add a crossing pedestrian (P)"><PersonStanding size={16} /><span>Add pedestrian</span></button>
             <button className={tool === 'ego' ? 'active' : ''} onClick={() => setTool('ego')} title="Place ego start"><Navigation size={16} /><span>Ego start</span></button>
             <i className="sep" />
             <button onClick={() => setFit(f => f + 1)} title="Fit to route"><Scan size={16} /></button>
@@ -154,21 +191,27 @@ export default function App() {
                 <label key={k}><input type="checkbox" checked={layers[k]} onChange={e => setLayers({ ...layers, [k]: e.target.checked })} />{k}</label>))}
             </div>
           </div>
-          <MapEditor scene={scene} placed={state.placed} egoStart={egoPose} keep={state.keep} hideOriginals={state.hideOriginals}
+          <MapEditor scene={scene} placed={state.placed} walkers={state.walkers} egoStart={egoPose} keep={state.keep} hideOriginals={state.hideOriginals}
                      tool={tool} selection={selection} layers={layers} fitToken={fit}
                      onSelect={setSelection} onAdd={addVehicle} onMoveVehicle={updateVehicle}
+                     onAddWalker={addWalker} onMoveWalker={updateWalker}
                      onMoveEgo={pose => update({ egoStart: pose })} />
-          {tool !== 'select' && <div className="tool-hint"><Crosshair size={14} />{tool === 'add' ? 'Click on a lane to place a vehicle (heading follows the lane)' : 'Click to set the ego start'}</div>}
+          {tool !== 'select' && <div className="tool-hint"><Crosshair size={14} />{tool === 'add' ? 'Click on a lane to place a vehicle (heading follows the lane)' : tool === 'ped' ? 'Click near the route: a pedestrian crosses it there (drag the path later to move it)' : 'Click to set the ego start'}</div>}
         </main>
         <aside className="right">
           <Inspector state={state} scene={scene} catalog={catalog} selection={selection} egoPose={egoPose}
                      update={update} updateVehicle={updateVehicle} replaceRecorded={replaceRecorded}
-                     removeVehicle={id => { update({ placed: state.placed.filter(v => v.id !== id) }); setSelection(null) }} />
+                     removeVehicle={id => { update({ placed: state.placed.filter(v => v.id !== id) }); setSelection(null) }}
+                     updateWalker={updateWalker}
+                     removeWalker={id => { update({ walkers: state.walkers.filter(w => w.id !== id) }); setSelection(null) }}
+                     openTests={id => { setTestsWalker(id); setView('tests') }} />
           <Settings state={state} catalog={catalog} sceneInfo={sceneInfo} update={update} />
         </aside>
       </div>}
       {view === 'live' && <LiveView job={job} onFinished={j => { setJob(j); if (j.run) setFocusRun(j.run.split('/').pop() ?? null) }} />}
       {view === 'results' && <Results focus={focusRun} />}
+      {view === 'tests' && <Tests state={state} walker={testsWalker} running={job?.status === 'running'} start={startFamily}
+                                  openRun={run => { setFocusRun(run); setView('results') }} />}
     </div>
   )
 }

@@ -54,6 +54,9 @@ class AdapterSpec:
     protocol: str = "tuple"
     cameras: list[str] | None = None
     image_size: tuple[int, int] | None = None
+    image_color_order: str = "RGB"
+    lidar_reference: str = 'physical'
+    model_reference_height_m: float | None = None
     lidar: bool = False
     dt: float = 0.5
     frame: str = "rear_axle"
@@ -62,6 +65,20 @@ class AdapterSpec:
     step_timeout_s: float = 900.0
     description: str = ""
     source: str | None = None
+
+    def __post_init__(self) -> None:
+        self.image_color_order = self.image_color_order.upper()
+        if self.image_color_order not in ("RGB", "BGR"):
+            raise ValueError("adapter input.image_color_order must be RGB or BGR")
+        if self.protocol != "tuple" and self.image_color_order != "RGB":
+            raise ValueError("canonical Observation images must remain RGB")
+        if self.lidar_reference not in ('physical','body_rfu'):
+            raise ValueError('adapter input.lidar_reference must be physical or body_rfu')
+        if self.protocol!='tuple' and self.lidar_reference!='physical':
+            raise ValueError('A model reference conversion requires the tuple protocol')
+        if self.model_reference_height_m is not None:
+            if self.lidar_reference != 'body_rfu' or not np.isfinite(self.model_reference_height_m):
+                raise ValueError('A finite model reference height requires body_rfu')
 
 
 def _expand(value: str, extra: dict[str, str]) -> str:
@@ -89,6 +106,9 @@ def load_adapter(name_or_path: str | Path) -> AdapterSpec:
         protocol=_PROTOCOL_ALIASES.get(str(data.get("protocol", "tuple")), str(data.get("protocol", "tuple"))),
         cameras=list(inp["cameras"]) if inp.get("cameras") else None,
         image_size=tuple(int(v) for v in size) if size else None,
+        image_color_order=str(inp.get("image_color_order", "RGB")),
+        lidar_reference=str(inp.get('lidar_reference','physical')),
+        model_reference_height_m=(float(inp['model_reference_height_m']) if inp.get('model_reference_height_m') is not None else None),
         lidar=bool(inp.get("lidar", False)),
         dt=float(out.get("dt", 0.5)), frame=str(out.get("frame", "rear_axle")),
         axes=str(out.get("axes", "rfu")),
@@ -135,11 +155,19 @@ class ExternalAgent(EgoAgent):
 
     # -------------------------------------------------------------- agent
     def act(self, obs: Observation):
+        model_mount=None
         if self.spec.protocol == "tuple":
-            reply = self._exchange(tuple_payload(obs, self.lidar_mount))
+            mount = obs.lidar_mount if obs.lidar_mount is not None else self.lidar_mount
+            payload=tuple_payload(obs,mount,self.spec.image_color_order,self.spec.lidar_reference,
+                                  self.spec.model_reference_height_m)
+            model_mount=payload[1].get('model_lidar_mount')
+            reply = self._exchange(payload)
         else:
             reply = self._exchange({"type": "step", "observation": obs.__dict__})
-        return self.decode(reply)
+        action=self.decode(reply)
+        if isinstance(action,Plan) and model_mount is not None:
+            action.extra.update(model_lidar_mount=model_mount,model_lidar_reference=self.spec.lidar_reference)
+        return action
 
     def decode(self, reply: Any):
         if reply is None:
@@ -167,5 +195,12 @@ class ExternalAgent(EgoAgent):
                     os.killpg(self.proc.pid, signal.SIGTERM)
                     self.proc.wait(timeout=10)
                 except Exception:
-                    self.proc.kill()
+                    pass
+                # The planner runs under a wrapper script in its own process
+                # group; a planner blocked in CUDA can outlive SIGTERM, and
+                # killing only the wrapper would orphan it on the GPU.
+                try:
+                    os.killpg(self.proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
             self.proc = None

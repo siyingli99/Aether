@@ -9,6 +9,9 @@
     POST /api/jobs/{id}/cancel
     WS   /api/jobs/{id}/live               live frames (JPEG, base64), log lines, status
     GET  /api/results | /api/results/{run} finished runs with metrics, events, files
+    POST /api/families                     safety-boundary test family (one parameter swept)
+    GET  /api/families | /api/jobs/{id}/family   family progress and summary
+    GET  /api/assets/pedestrians/{name}/preview.png
     GET  /files/runs/<run>/<file>          run outputs (videos, CSV)
 """
 from __future__ import annotations
@@ -53,6 +56,71 @@ def _assets() -> list[str]:
     return sorted(p.name for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
 
 
+def _pedestrian_assets() -> list[dict]:
+    root = ASSETS_ROOT / "pedestrians"
+    if not root.is_dir():
+        return []
+    meta = {}
+    if (root / "index.json").is_file():
+        try:
+            meta = {m["name"]: m for m in json.loads((root / "index.json").read_text())}
+        except (ValueError, KeyError, TypeError):
+            meta = {}
+    out = []
+    for d in sorted(p for p in root.iterdir() if (p / "pedestrian.pt").is_file()):
+        m = meta.get(d.name, {})
+        out.append({"name": d.name, "path": str(d), "scene": m.get("scene"), "size": m.get("size"),
+                    "preview": (d / "preview.png").is_file()})
+    # Photo-textured BEDLAM people replace the sparse ones cut out of street
+    # reconstructions whenever they have been built (tools/bedlam_pedestrians).
+    textured = [a for a in out if a["name"].startswith("bedlam_")]
+    return textured or out
+
+
+def _bikes() -> list[dict]:
+    """Rideable two-wheelers (``tools/uco3d_vehicles``)."""
+    root = ASSETS_ROOT / "bikes"
+    out = []
+    if root.is_dir():
+        for d in sorted(p for p in root.iterdir() if (p / "asset.pt").is_file()):
+            meta = {}
+            if (d / "metadata.json").is_file():
+                try:
+                    meta = json.loads((d / "metadata.json").read_text())
+                except ValueError:
+                    meta = {}
+            out.append({"name": d.name, "kind": meta.get("kind", "bicycle"), "size_lwh_m": meta.get("size_lwh_m")})
+    return out
+
+
+def _motions() -> list[dict]:
+    out = [{"id": "procedural", "label": "Procedural walk cycle", "clips": 1}]
+    root = ASSETS_ROOT / "pedestrians"
+    if root.is_dir():
+        for d in sorted(p for p in root.iterdir() if p.is_dir() and p.name.startswith("motions")):
+            n = len(list(d.glob("*.npz")))
+            if n:
+                label = "AMASS motion capture" if "amass" in d.name else "nuScenes captured poses"
+                out.append({"id": str(d), "label": f"{label} ({n} clips)", "clips": n})
+    return out
+
+
+def _refiners() -> dict:
+    camera = [{"id": "nvidia/difix", "label": "Difix (released)"}]
+    for d in sorted((OUTPUTS_ROOT / "difix_ft").glob("*/diffusers")):
+        label = f"Difix fine-tuned · {d.parent.name}"
+        result = d.parent / "result.json"
+        if result.is_file():
+            try:
+                r = json.loads(result.read_text())
+                label += f" (test LPIPS {r['before']['lpips_refined']:.3f} → {r['after']['lpips_refined']:.3f})"
+            except (ValueError, KeyError):
+                pass
+        camera.append({"id": str(d), "label": label})
+    from ..tools.splatad_lidar_obs import resolve_lidar_bundle
+    return {"camera": camera, "lidar": resolve_lidar_bundle(None, str(REPO_ROOT)) is not None}
+
+
 def _read_csv(path: Path, limit: int = 1000) -> list[dict]:
     if not path.is_file():
         return []
@@ -85,6 +153,7 @@ def create_app() -> FastAPI:
     @app.get("/api/catalog")
     def catalog() -> dict:
         return {"scenes": scene_list(), "agents": _agents(), "assets": _assets(),
+                "pedestrian_assets": _pedestrian_assets(), "bikes": _bikes(), "motions": _motions(), "refiners": _refiners(),
                 "vehicles": [{"name": n, **{k: getattr(load_profile(n), k)
                                             for k in ("length", "width", "height", "wheelbase")}}
                              for n in list_profiles()],
@@ -117,6 +186,57 @@ def create_app() -> FastAPI:
         except RuntimeError as error:
             raise HTTPException(409, str(error)) from error
         return asdict(job)
+
+    @app.post("/api/families")
+    def start_family(payload: dict = Body(...)) -> dict:
+        """``{scenario, agent, cuda, family: {walker, parameter, values, name}}``"""
+        try:
+            scenario = scenario_from_dict(payload["scenario"]).model_dump(mode="json")
+            family = dict(payload["family"])
+            if family.get("parameter") not in ("arrival_ttc", "ttc", "distance"):
+                raise ValueError("parameter must be arrival_ttc, ttc or distance")
+            family["values"] = sorted(float(v) for v in family["values"])
+            if not family["values"]:
+                raise ValueError("no values to sweep")
+            if not any(w.get("id") == family.get("walker") for w in scenario["pedestrians"]["walkers"]):
+                raise ValueError(f"no walker {family.get('walker')!r} in the scenario")
+        except (KeyError, ValueError, ValidationError) as error:
+            raise HTTPException(422, str(error)) from error
+        try:
+            job = jobs.start(scenario, str(payload.get("agent") or "replay"), str(payload.get("cuda", "0")),
+                             family=family)
+        except RuntimeError as error:
+            raise HTTPException(409, str(error)) from error
+        return asdict(job)
+
+    @app.get("/api/families")
+    def list_families() -> list[dict]:
+        out = []
+        for job in jobs.list():
+            path = Path(job.dir) / "family.json"
+            if job.kind == "family" and path.is_file():
+                try:
+                    out.append({**json.loads(path.read_text()), "job": asdict(job)})
+                except ValueError:
+                    continue
+        return out
+
+    @app.get("/api/jobs/{job_id}/family")
+    def job_family(job_id: str) -> dict:
+        try:
+            job = jobs.get(job_id)
+        except KeyError as error:
+            raise HTTPException(404, f"unknown job {job_id}") from error
+        path = Path(job.dir) / "family.json"
+        return {**(json.loads(path.read_text()) if path.is_file() else {}), "job": asdict(job)}
+
+    @app.get("/api/assets/pedestrians/{name}/preview.png")
+    def pedestrian_preview(name: str):
+        root = (ASSETS_ROOT / "pedestrians").resolve()
+        path = (root / name / "preview.png").resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            raise HTTPException(404, "no preview")
+        return FileResponse(path)
 
     @app.get("/api/jobs")
     def list_jobs() -> list[dict]:
@@ -156,6 +276,7 @@ def create_app() -> FastAPI:
                             except ValueError:
                                 pass
                         await ws.send_json({"type": "frame", "kind": kind, "time": state.get("time"),
+                                            "family": {k: v for k, v in state.items() if k.startswith("family_")} or None,
                                             "jpeg": base64.b64encode(path.read_bytes()).decode()})
                 text, offset = jobs.log(job_id, offset)
                 if text:

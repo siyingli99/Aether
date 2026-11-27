@@ -32,6 +32,17 @@ def extract_hd_map(map_root: Path, processed_scene: Path, map_name: str,
     global_to_local = np.linalg.inv(anchor)
     route_global = np.stack([_load_4x4(path)[:3, 3] for path in pose_paths])
     route_local = _deduplicate(_to_local(route_global, global_to_local))
+    from scipy.spatial import cKDTree
+    route_tree = cKDTree(route_global[:, :2])
+
+    def lift(xy) -> np.ndarray:
+        # Map geometry is 2-D; give it the height of the nearest logged ego
+        # pose before the 3-D global->local transform.  With z = 0 the
+        # anchor's pitch/roll would turn the ~600 m UTM height of the ego
+        # into a horizontal shift of metres.
+        xy = np.asarray(xy, dtype=np.float64)[:, :2]
+        _, nearest = route_tree.query(xy)
+        return np.column_stack([xy, route_global[nearest, 2]])
 
     maps_db = GPKGMapsDB(map_version="nuplan-maps-v1.0", map_root=str(map_root))
     nuplan_map = NuPlanMapFactory(maps_db).build_map_from_name(map_name)
@@ -50,7 +61,7 @@ def extract_hd_map(map_root: Path, processed_scene: Path, map_name: str,
         discrete = obj.baseline_path.discrete_path
         if len(discrete) < 2:
             continue
-        points = np.asarray([[p.x, p.y, 0.0] for p in discrete], dtype=np.float64)
+        points = lift([[p.x, p.y] for p in discrete])
         local = _deduplicate(_to_local(points, global_to_local))
         if len(local) < 2:
             continue
@@ -58,7 +69,7 @@ def extract_hd_map(map_root: Path, processed_scene: Path, map_name: str,
         polygon = None
         try:                                     # real lane outline (drivable-area check)
             ring = np.asarray(obj.polygon.exterior.coords, dtype=np.float64)
-            ring = np.column_stack([ring[:, :2], np.zeros(len(ring))])
+            ring = lift(ring)
             polygon = _to_local(ring, global_to_local)[:, :2].round(4).tolist()
         except Exception:
             pass
@@ -73,6 +84,30 @@ def extract_hd_map(map_root: Path, processed_scene: Path, map_name: str,
         if polygon and len(polygon) >= 4:
             record["polygon"] = polygon
         records.append(record)
+    # Drivable area: the road surface around the lanes (roadblocks cover the
+    # shoulders, roadblock connectors and intersections the junction box,
+    # car parks the lots), plus the lane outlines themselves.
+    drivable = [{"exterior": r["polygon"]} for r in records if r.get("polygon")]
+    area_layers = [getattr(SemanticMapLayer, name) for name in
+                   ("ROADBLOCK", "ROADBLOCK_CONNECTOR", "INTERSECTION", "CARPARK_AREA")
+                   if hasattr(SemanticMapLayer, name)]
+    areas = {}
+    for point in route_global[::5]:
+        nearby = nuplan_map.get_proximal_map_objects(
+            Point2D(float(point[0]), float(point[1])), float(radius_m), area_layers)
+        for layer in area_layers:
+            for obj in nearby[layer]:
+                areas[(layer.name, str(obj.id))] = obj
+    for obj in areas.values():
+        try:
+            geometry = obj.polygon
+        except Exception:
+            continue
+        for part in getattr(geometry, "geoms", [geometry]):
+            ring = lambda coords: _to_local(lift(coords), global_to_local)[:, :2].round(4).tolist()
+            if len(part.exterior.coords) >= 4:
+                drivable.append({"exterior": ring(part.exterior.coords),
+                                 "holes": [ring(h.coords) for h in part.interiors if len(h.coords) >= 4]})
     kept = {record["token"] for record in records}
     for record in records:
         record["incoming"] = [t for t in record["incoming"] if t in kept]
@@ -87,6 +122,7 @@ def extract_hd_map(map_root: Path, processed_scene: Path, map_name: str,
         "traffic_link": {"name": f"nuPlan-{processed_scene.name}-ego-corridor",
                          "centerline": route_local[:, :2].round(4).tolist()},
         "map_lanes": sorted(records, key=lambda item: item["token"]),
+        "drivable_area": drivable,
     }
 
 

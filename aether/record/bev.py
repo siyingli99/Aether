@@ -107,13 +107,24 @@ class BEVRenderer:
     def frame(self, center: tuple[float, float], vehicles: dict[str, dict],
               trail: Iterable[tuple[float, float]] = (), plan: np.ndarray | None = None,
               hud: list[str] | None = None, alerts: list[str] | None = None,
-              collided: set[str] | None = None) -> np.ndarray:
+              collided: set[str] | None = None,
+              cloud: tuple[np.ndarray, np.ndarray] | None = None) -> np.ndarray:
+        """``cloud``: optional LiDAR ``(xy (N, 2) road frame, rgb (N, 3) uint8)``."""
         W, H = self.size[0] * self.ss, self.size[1] * self.ss
         c = self._px(np.array(center))[0]
         # Ego slightly below the centre: more road ahead is visible.
         origin = (c[0] - W / 2, c[1] - H * 0.62)
         image = Image.new("RGB", (W, H), PALETTE["background"])
         image.paste(self.static, (int(round(-origin[0])), int(round(-origin[1]))))
+        if cloud is not None and len(cloud[0]):
+            px = np.round(self._px(cloud[0], origin)).astype(np.int64)
+            ok = (px[:, 0] >= 0) & (px[:, 0] < W - 2) & (px[:, 1] >= 0) & (px[:, 1] < H - 2)
+            px, rgb = px[ok], np.asarray(cloud[1], dtype=np.uint8)[ok]
+            arr = np.array(image)
+            for dy in range(self.ss + 1):
+                for dx in range(self.ss + 1):
+                    arr[px[:, 1] + dy, px[:, 0] + dx] = rgb
+            image = Image.fromarray(arr)
         draw = ImageDraw.Draw(image)
         collided = collided or set()
 
@@ -172,3 +183,18 @@ class BEVRenderer:
         for x in (x0, x1):
             draw.line([(x, y - 5 * self.ss), (x, y + 5 * self.ss)], fill=PALETTE["text"], width=2 * self.ss)
         draw.text((x0, y - 22 * self.ss), "10 m", fill=PALETTE["text"], font=self._small)
+
+
+def lidar_colors(height: np.ndarray) -> np.ndarray:
+    """LiDAR point colours by height above the road: grey road, then blue → red."""
+    h = np.asarray(height, dtype=np.float64)
+    out = np.empty((len(h), 3), dtype=np.uint8)
+    road = h < 0.3
+    out[road] = (150, 158, 172)
+    t = np.clip((h[~road] - 0.3) / 2.2, 0.0, 1.0)
+    stops = np.array([[40, 90, 220], [20, 170, 160], [120, 190, 40], [235, 170, 20], [220, 50, 40]], float)
+    pos = t * (len(stops) - 1)
+    i = np.minimum(pos.astype(int), len(stops) - 2)
+    f = (pos - i)[:, None]
+    out[~road] = np.round(stops[i] * (1 - f) + stops[i + 1] * f).astype(np.uint8)
+    return out

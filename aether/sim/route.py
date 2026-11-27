@@ -45,6 +45,21 @@ class Route:
         i = int(np.argmin(d))
         return float(self._cum[i] + t[i] * self._lengths[i]), int(self._index[i]), float(d[i])
 
+    def point_at(self, s: float) -> tuple[float, float]:
+        """Route point at arc length ``s`` (clamped at 0; extrapolated past the end)."""
+        if not len(self._lengths):
+            return float(self.xy[0, 0]), float(self.xy[0, 1])
+        if s >= self.length:
+            d = self._segments[-1] / self._lengths[-1]
+            end = self._starts[-1] + self._segments[-1]
+            extra = s - self.length
+            return float(end[0] + d[0] * extra), float(end[1] + d[1] * extra)
+        s = max(0.0, s)
+        i = int(np.clip(np.searchsorted(self._cum, s, side="right") - 1, 0, len(self._lengths) - 1))
+        t = (s - self._cum[i]) / self._lengths[i]
+        p = self._starts[i] + t * self._segments[i]
+        return float(p[0]), float(p[1])
+
     def progress(self, x: float, y: float) -> float:
         """Route completion in [0, 1]."""
         s, _, _ = self.project(x, y)

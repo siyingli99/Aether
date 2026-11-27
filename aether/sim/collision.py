@@ -53,6 +53,11 @@ class CollisionConfig:
     off_scene_radius: float = 5.0
     off_scene_steps: int = 4
     opacity_min: float = 0.3
+    # Splats on the HD-map drivable area count as obstacles only from this
+    # height up.  Below it they are road-surface noise or ground-model error
+    # just outside the carved logged corridor (annotated vehicles live in
+    # RigidNodes, not in the background).  None keeps every splat.
+    road_obstacle_min_height: float | None = 0.8
 
 
 def _filter_obstacles(points: np.ndarray, above: np.ndarray, cfg: CollisionConfig,
@@ -93,16 +98,28 @@ class CollisionChecker:
         self.hdmap = hdmap
         above = splats_road[:, 2] - ground.height(splats_road[:, 0], splats_road[:, 1])
         mask = _filter_obstacles(splats_road, above, self.cfg, logged_boxes, profile.height)
+        dropped_on_road = 0
+        if self.cfg.road_obstacle_min_height is not None and hdmap is not None and mask.any():
+            index = np.flatnonzero(mask)
+            on_road = hdmap.outside_distance(splats_road[index, :2]) <= 0
+            low = on_road & (above[index] < self.cfg.road_obstacle_min_height)
+            mask[index[low]] = False
+            dropped_on_road = int(low.sum())
         self.obstacles = splats_road[mask, :2]
         self.obstacle_above = above[mask]
         self._obstacle_tree = cKDTree(self.obstacles) if len(self.obstacles) else None
         self._scene_tree = cKDTree(splats_road[:, :2]) if len(splats_road) else None
         self.stats = {"splats": int(len(splats_road)),
-                      "obstacles": int(mask.sum())}
+                      "obstacles": int(mask.sum()), "dropped_low_on_road": dropped_on_road}
         self._off_scene = 0
+        # First-contact (side, at_fault) per agent, kept while the contact
+        # lasts: once boxes interpenetrate the centre offset no longer tells
+        # who hit whom (a car rear-ending the ego slides "beside" it).
+        self._contact: dict[str, tuple[str, bool]] = {}
 
     def reset(self) -> None:
         self._off_scene = 0
+        self._contact = {}
 
     # ---------------------------------------------------------------- checks
     def static_count(self, box: Box2D) -> int:
@@ -141,8 +158,11 @@ class CollisionChecker:
 
     def check(self, t: float, step: int, ego_prev: Box2D | None, ego_now: Box2D,
               ego_speed: float, agents_prev: dict[str, tuple[Box2D, float]],
-              agents_now: dict[str, tuple[Box2D, float]]) -> list[Event]:
+              agents_now: dict[str, tuple[Box2D, float]],
+              agent_types: dict[str, str] | None = None) -> list[Event]:
         events: list[Event] = []
+        agent_types = agent_types or {}
+        touching: set[str] = set()
         # Vehicle collisions, swept in sub-steps of at most 0.5 m.
         for agent_id, (box, speed) in agents_now.items():
             prev = agents_prev.get(agent_id, (box, speed))[0]
@@ -154,12 +174,20 @@ class CollisionChecker:
                 a, b = ego0.lerp(ego_now, k / n), prev.lerp(box, k / n)
                 ratio = overlap_ratio(a, b)
                 if ratio > self.cfg.min_overlap:
-                    side, fault = self._classify(a, b, ego_speed, speed)
+                    if agent_id in self._contact:
+                        side, fault = self._contact[agent_id]
+                    else:
+                        side, fault = self._classify(a, b, ego_speed, speed)
+                        self._contact[agent_id] = (side, fault)
+                    touching.add(agent_id)
                     events.append(Event("vehicle_collision", t, step, {
-                        "other": agent_id, "overlap": round(ratio, 3), "side": side,
+                        "other": agent_id, "other_type": agent_types.get(agent_id, "car"),
+                        "overlap": round(ratio, 3), "side": side,
                         "at_fault": fault, "ego_speed": round(ego_speed, 3),
                         "other_speed": round(float(speed), 3)}))
                     break
+        for agent_id in [k for k in self._contact if k not in touching]:
+            del self._contact[agent_id]
         count = self.static_count(ego_now)
         if count > self.cfg.static_threshold:
             events.append(Event("static_collision", t, step, {"points": count}))

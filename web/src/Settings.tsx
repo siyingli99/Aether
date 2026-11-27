@@ -81,9 +81,20 @@ export default function Settings({ state: s, catalog, sceneInfo, update }: Props
 
       <Section title="Sensors & outputs">
         <div className="stack">
-          <Toggle checked={s.refine} label="Difix refinement of camera images" onChange={refine => update({ refine })} />
+          <Toggle checked={s.refine} label="Camera refiner (Difix)" onChange={refine => update({ refine })} />
+          {s.refine && <Field label="Refiner model">
+            <select value={s.refineModel} onChange={e => update({ refineModel: e.target.value })}>
+              {catalog.refiners.camera.map(r => <option key={r.id} value={r.id}>{r.label}</option>)}
+            </select></Field>}
           {s.refine && <Toggle checked={s.refineRequired} label="Fail the run if refinement fails" onChange={refineRequired => update({ refineRequired })} />}
+          <Toggle checked={s.lidarRefine} label={`LiDAR refiner${catalog.refiners.lidar ? '' : ' (no bundle installed)'}`} onChange={lidarRefine => update({ lidarRefine })} />
+          <p className="muted small">LiDAR is rendered only for planners that read it (LTF, GaussianFusion): SplatAD sweep when the scene has a LiDAR head, otherwise depth back-projection. Beams that hit vehicles or pedestrians keep their raw return.</p>
         </div>
+        <Field label="Pedestrian motion" hint="walking clips for inserted pedestrians">
+          <select value={s.pedMotion} onChange={e => update({ pedMotion: e.target.value })}>
+            {catalog.motions.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+          </select></Field>
+        <Toggle checked={s.hidePeople} label="Hide reconstructed people" onChange={hidePeople => update({ hidePeople })} />
         <div className="grid2">
           <Field label="BEV video"><Num value={s.bevFps} min={1} max={60} unit="fps" onChange={v => update({ bevFps: Math.round(v) })} /></Field>
           <Field label="Trajectory CSV"><Num value={s.trajectoryHz} min={1} unit="Hz" onChange={trajectoryHz => update({ trajectoryHz })} /></Field>

@@ -50,6 +50,12 @@ def setup(args):
     
     # merge cli
     cfg = OmegaConf.merge(cfg, args_from_cli)
+    # Allow optional scene components to be disabled from the CLI with
+    # `model.<Component>=null` (for example, when SMPL tracks are unavailable).
+    if "model" in cfg:
+        for component_name in list(cfg.model.keys()):
+            if cfg.model[component_name] is None:
+                del cfg.model[component_name]
     log_dir = os.path.join(args.output_root, args.project, args.run_name)
     
     # update config and create log dir

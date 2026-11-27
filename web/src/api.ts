@@ -1,4 +1,4 @@
-import type { Catalog, Job, RunDetail, RunSummary, Scenario, SceneDetail } from './types'
+import type { Catalog, Family, Job, RunDetail, RunSummary, Scenario, SceneDetail } from './types'
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, { ...init, headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) } })
@@ -17,6 +17,11 @@ export const api = {
   run: (scenario: Scenario, agent: string, cuda: string) =>
     request<Job>('/api/runs', { method: 'POST', body: JSON.stringify({ scenario, agent, cuda }) }),
   jobs: () => request<Job[]>('/api/jobs'),
+  family: (scenario: Scenario, agent: string, cuda: string, family: { walker: string; parameter: string; values: number[]; name?: string }) =>
+    request<Job>('/api/families', { method: 'POST', body: JSON.stringify({ scenario, agent, cuda, family }) }),
+  families: () => request<Family[]>('/api/families'),
+  jobFamily: (id: string) => request<Partial<Family> & { job: Job }>(`/api/jobs/${id}/family`),
+  pedestrianPreview: (name: string) => `/api/assets/pedestrians/${encodeURIComponent(name)}/preview.png`,
   cancel: (id: string) => request<Job>(`/api/jobs/${id}/cancel`, { method: 'POST' }),
   results: () => request<RunSummary[]>('/api/results'),
   result: (id: string) => request<RunDetail>(`/api/results/${encodeURIComponent(id)}`),

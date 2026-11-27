@@ -7,6 +7,18 @@ import math
 import numpy as np
 
 
+def continuous_footprint_yaw(previous: float, current: float) -> float:
+    """Choose the nearest equivalent rectangle axis, modulo pi.
+
+    This is an undirected footprint representation, not a vehicle heading.
+    End-point polygons stay identical; a label half-turn must not invent a
+    broadside sweep between two identical footprints. Keep directed headings
+    for rendering, traffic velocities and planner observations.
+    """
+    delta = (current - previous + .5 * math.pi) % math.pi - .5 * math.pi
+    return previous + delta
+
+
 @dataclass(frozen=True)
 class Box2D:
     """Oriented rectangle: centre (x, y), heading ``yaw`` (CCW), length along

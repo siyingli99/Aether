@@ -32,6 +32,23 @@ from ..geometry.frames import pose2d, pose_from_matrix
 from .builtin import ExternalSimulator, IDMLanes, ReplayTraffic, ScriptedVehicles
 from .model import AgentState, TrafficModel, TrafficScene, as_agents, load_class
 
+
+def source_residual_pose(geometry,reference,state):
+    """Transport the source actor's residual, preserving the no-intervention pose.
+
+    The ground frame supplies only the change caused by counterfactual motion;
+    it never replaces the original object's height, pitch, roll or axis basis.
+    """
+    x,y,yaw=pose_from_matrix(reference)
+    delta=math.atan2(math.sin(state.yaw-yaw),math.cos(state.yaw-yaw))
+    if abs(state.x-x)<1e-10 and abs(state.y-y)<1e-10 and abs(delta)<1e-10:
+        return np.asarray(reference).copy()
+    before=geometry.object_pose(x,y,yaw,state.length,state.width,state.height)
+    after=geometry.object_pose(state.x,state.y,state.yaw,state.length,state.width,state.height)
+    result=after@np.linalg.inv(before)@reference
+    result[:2,3]=[state.x,state.y]
+    return result
+
 DYNAMIC_CLASSES = ("RigidNodes", "DeformableNodes", "SMPLNodes")
 
 
@@ -115,8 +132,8 @@ class TrafficManager:
         self.pose_overrides: dict[tuple[str, int], Any] = {}
         self._agents: list[TrafficAgent] = []
         self._raw: dict[str, list[AgentState]] = {}
-        # Per-vehicle low-pass state of height and pitch (suspension-like):
-        # the reconstructed ground is noisy off the driven corridor.
+        # Per-vehicle angular damping. Height must follow support at the current
+        # position; filtering world z leaves a moving vehicle below/above a slope.
         self._settle: dict[str, tuple[float, float, float]] = {}
         self.time = 0.0
 
@@ -262,8 +279,16 @@ class TrafficManager:
             for state in self._raw.get(source, []):
                 if state.id in self.edited_originals:
                     cls, idx = self.edited_originals[state.id]
-                    pose = self.geometry.to_scene(self._settled(state.id, self.geometry.object_pose(
-                        state.x, state.y, state.yaw, state.length, state.width, state.height)))
+                    if state.id in getattr(self,'source_residual_originals',set()):
+                        rec=self.recorded[(cls,idx)]
+                        prior=np.flatnonzero(rec['frames']<=frame)
+                        if not len(prior):raise ValueError('No causal source pose for edited original')
+                        selected=prior[np.argmax(rec['frames'][prior])]
+                        road=self.geometry.to_road(rec['c2w'][selected])
+                        pose=self.geometry.to_scene(source_residual_pose(self.geometry,road,state))
+                    else:
+                        pose = self.geometry.to_scene(self._settled(state.id, self.geometry.object_pose(
+                            state.x, state.y, state.yaw, state.length, state.width, state.height),state.height))
                     agents.append(TrafficAgent(state, source, f"original:{cls}/{idx}", pose))
                     continue
                 vid = f"{source}:{state.id}"
@@ -274,23 +299,32 @@ class TrafficManager:
                 l, w, h = self.slot_size.get(slot, (state.length, state.width, state.height))
                 shown = replace(state, length=l, width=w, height=h)
                 pose = self.geometry.to_scene(self._settled(vid, self.geometry.object_pose(
-                    shown.x, shown.y, shown.yaw, l, w, h)))
+                    shown.x, shown.y, shown.yaw, l, w, h),h))
                 agents.append(TrafficAgent(shown, source, f"asset:{slot}", pose))
         self._release(present)
         self._agents = agents
 
-    def _settled(self, key: str, pose: np.ndarray, tau: float = 0.4) -> np.ndarray:
-        """Low-pass height and pitch of a placed vehicle (time constant ``tau`` s)."""
+    def _settled(self, key: str, pose: np.ndarray, height: float, tau: float = 0.4) -> np.ndarray:
+        """Damp both body angles and retain the current support-plane anchor.
+
+        The horizontal collision center is unchanged. The bottom center stays
+        on today's support plane, rather than a lagged world-height sample.
+        """
         x, y, yaw = pose_from_matrix(pose)
         z, pitch = float(pose[2, 3]), math.asin(max(-1.0, min(1.0, -float(pose[2, 0]))))
+        roll = math.atan2(float(pose[2,1]),float(pose[2,2]))
+        support = z - .5*height/(math.cos(pitch)*math.cos(roll))
+        du, dv = -math.tan(pitch), math.tan(roll)/math.cos(pitch)
         prev = self._settle.get(key)
         if prev is not None and self.time > prev[2]:
             k = 1.0 - math.exp(-(self.time - prev[2]) / tau)
-            z, pitch = prev[0] + k * (z - prev[0]), prev[1] + k * (pitch - prev[1])
+            pitch, roll = prev[0] + k * (pitch - prev[0]), prev[1] + k * (roll - prev[1])
         elif prev is not None:
-            z, pitch = prev[0], prev[1]
-        self._settle[key] = (z, pitch, self.time)
-        return pose2d(x, y, yaw, z, pitch, 0.0)
+            pitch, roll = prev[0], prev[1]
+        self._settle[key] = (pitch, roll, self.time)
+        z = support + .5*height*(math.cos(pitch)*math.cos(roll)
+                               - du*math.sin(pitch)*math.cos(roll) + dv*math.sin(roll))
+        return pose2d(x, y, yaw, z, pitch, roll)
 
     def agents(self) -> list[TrafficAgent]:
         return list(self._agents)

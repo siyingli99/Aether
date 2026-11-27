@@ -267,6 +267,10 @@ def main(args):
 
     # build LiDAR head + per-class features sized to current point counts
     head_cfg = LidarHeadConfig()
+    if os.environ.get("AETHER_LIDAR_HEAD_CFG"):          # e.g. Para-Lane: 3x32-beam merged sensor
+        import json as _json
+        head_cfg = LidarHeadConfig(**_json.load(open(os.environ["AETHER_LIDAR_HEAD_CFG"])))
+        logger.info(f"LiDAR head config from {os.environ['AETHER_LIDAR_HEAD_CFG']}: {head_cfg}")
     lidar_head = LidarHead(head_cfg).to(device)
     feats: Dict[str, GaussianLidarFeatures] = {}
     for cls in trainer.gaussian_classes.keys():

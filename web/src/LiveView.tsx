@@ -7,13 +7,14 @@ export default function LiveView({ job, onFinished }: { job: Job | null; onFinis
   const [bev, setBev] = useState<string | null>(null)
   const [cam, setCam] = useState<string | null>(null)
   const [time, setTime] = useState<number | null>(null)
+  const [family, setFamily] = useState<{ family_index: number; family_total: number; family_value: number; family_parameter: string } | null>(null)
   const [log, setLog] = useState('')
   const [status, setStatus] = useState<Job['status'] | null>(job?.status ?? null)
   const logBox = useRef<HTMLPreElement>(null)
 
   useEffect(() => {
     if (!job) return
-    setBev(null); setCam(null); setLog(''); setStatus(job.status)
+    setBev(null); setCam(null); setLog(''); setStatus(job.status); setFamily(null)
     const ws = api.liveSocket(job.id)
     ws.onmessage = ev => {
       const msg = JSON.parse(ev.data)
@@ -21,6 +22,7 @@ export default function LiveView({ job, onFinished }: { job: Job | null; onFinis
         const url = `data:image/jpeg;base64,${msg.jpeg}`
         msg.kind === 'bev' ? setBev(url) : setCam(url)
         if (typeof msg.time === 'number') setTime(msg.time)
+        if (msg.family) setFamily(msg.family)
       } else if (msg.type === 'log') {
         setLog(l => (l + msg.text).slice(-60000))
       } else if (msg.type === 'status') {
@@ -41,6 +43,7 @@ export default function LiveView({ job, onFinished }: { job: Job | null; onFinis
         <div>
           <span className={`badge ${status}`}>{status}</span>
           <strong>{job.scene}</strong><span className="muted"> · {job.agent} · {job.id}</span>
+          {family && <span className="family-pill">safety family · run {family.family_index + 1}/{family.family_total} · {family.family_parameter.replace('_', ' ')} = {family.family_value}</span>}
         </div>
         <div className="live-stats">
           <span>t <b>{time?.toFixed(2) ?? '–'} s</b></span>
@@ -50,7 +53,7 @@ export default function LiveView({ job, onFinished }: { job: Job | null; onFinis
         </div>
       </div>
       <div className="live-frames">
-        <figure className="bev">{bev ? <img src={bev} alt="BEV" /> : <div className="placeholder">waiting for the first step…</div>}<figcaption>Bird's-eye view</figcaption></figure>
+        <figure className="bev">{bev ? <img src={bev} alt="BEV" /> : <div className="placeholder">waiting for the first step…</div>}<figcaption>Bird's-eye view · HD map, agents, plan and LiDAR (coloured by height)</figcaption></figure>
         <figure className="cams">{cam ? <img src={cam} alt="cameras" /> : <div className="placeholder">loading scene and planner…</div>}<figcaption>Rendered cameras (what the planner sees)</figcaption></figure>
       </div>
       <pre className="console" ref={logBox}>{log || 'starting worker…'}</pre>

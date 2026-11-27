@@ -1,0 +1,9 @@
+# The recorded vehicles of nuScenes scene-0106 react to the ego: each follows its logged path and
+# speed until the ego or another car is in its way, then brakes (IDM) and catches up again.
+# Extra IDM cars are added on the HD-map lanes so that at least 5 vehicles stay within 40 m.
+extends: nuscenes-0106.yaml
+name: nuscenes-0106-reactive
+traffic:
+  assets: [3drealcar_2024_06_04_13_44_39, 3drealcar_2024_06_04_15_34_51]   # for the extra cars
+  max_vehicles: 6
+  model: {type: reactive, min_vehicles: 5, radius: 40.0, max_extra: 6}

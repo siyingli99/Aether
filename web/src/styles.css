@@ -166,3 +166,23 @@ table.events th { color: var(--faint); font-weight: 500; }
 .files a { display: inline-flex; gap: 7px; align-items: center; color: var(--accent); text-decoration: none; font-family: var(--mono); font-size: 12px; }
 .files a:hover { text-decoration: underline; }
 ::-webkit-scrollbar { width: 8px; height: 8px; } ::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 4px; } ::-webkit-scrollbar-track { background: transparent; }
+
+/* ---------------- pedestrians, tests ---------------- */
+.asset-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; max-height: 196px; overflow-y: auto; padding: 2px; }
+.asset-grid .asset { padding: 0; border: 1px solid var(--line-2); border-radius: 6px; background: #161a23; cursor: pointer; aspect-ratio: 2 / 3; overflow: hidden; display: grid; place-items: center; font-size: 9px; color: var(--muted); }
+.asset-grid .asset img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.asset-grid .asset.on { border-color: #fb923c; box-shadow: 0 0 0 2px rgba(251,146,60,.45); }
+.family-pill { margin-left: 10px; padding: 2px 9px; border-radius: 999px; background: rgba(251,146,60,.14); color: #fdba74; font-size: 12px; }
+.tests { display: grid; grid-template-columns: 360px 1fr; min-height: 0; }
+.tests-side { background: var(--panel); border-right: 1px solid var(--line); overflow-y: auto; }
+.tests-side .primary { margin-top: 6px; }
+.family-list { display: flex; flex-direction: column; gap: 3px; padding: 0 10px 12px; }
+.family-list button { display: flex; align-items: center; gap: 9px; padding: 8px; border: 0; border-radius: 7px; background: none; cursor: pointer; text-align: left; color: var(--text); }
+.family-list button:hover, .family-list button.active { background: var(--panel-2); }
+.family-list span { display: flex; flex-direction: column; min-width: 0; }
+.family-list em { color: var(--muted); font-style: normal; font-size: 11px; }
+.family-list .score { margin-left: auto; font-style: normal; color: #34d399; font-weight: 600; white-space: nowrap; }
+.tests-main { padding: 18px 22px; overflow-y: auto; min-height: 0; display: flex; flex-direction: column; gap: 14px; }
+.tests-head h2 { font-size: 18px; }
+.boundary-chart { width: 100%; max-width: 980px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.family-table td, .family-table th { padding: 6px 10px; }

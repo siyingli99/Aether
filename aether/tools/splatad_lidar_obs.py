@@ -61,8 +61,15 @@ class SplatAdLidarProvider:
         print(f"[splatad-lidar] sidecar: {sidecar_path}", flush=True)
         print(f"[splatad-lidar] bundle:  {bundle_path or 'disabled (raw full-RD sweep)'}", flush=True)
         self._cl = ClosedLoopLidar(renderer, sidecar_path, device=device)
-        self._enhancer = load_unified_bundle(bundle_path, device=device) if bundle_path else None
-        self._ref_bank = build_ref_bank(renderer, self._cl.cfg, device=device) if bundle_path else None
+        self._enhancer = self._ref_bank = None
+        if bundle_path:
+            try:
+                self._ref_bank = build_ref_bank(renderer, self._cl.cfg, device=device)
+                self._enhancer = load_unified_bundle(bundle_path, device=device)
+            except Exception as exc:          # the refiner needs real reference sweeps of the scene
+                print(f"[splatad-lidar] refiner unavailable for this scene ({type(exc).__name__}: {exc}); "
+                      "using the raw SplatAD sweep", flush=True)
+                self._enhancer = self._ref_bank = None
         self._far = float(self._cl.cfg.far_plane)
         self._near = float(self._cl.cfg.near_plane)
         self._raster_np = self._cl.raster_pts[0].detach().cpu().numpy()
@@ -80,5 +87,27 @@ class SplatAdLidarProvider:
         except Exception as exc:
             print(f"[splatad-lidar] refine failed ({exc}); using raw sweep", flush=True)
             pr, pi, pk = in_r, in_i, in_k
+        mask = self._foreground_mask(pose, int(frame_idx), in_r)
+        if mask is not None and mask.any():
+            pr = np.where(mask, in_r, pr)
+            pi = np.where(mask, in_i, pi)
+            pk = np.where(mask, in_k, pk)
+        self.last_foreground_beams = int(mask.sum()) if mask is not None else 0
         pts, _ = spherical_to_obs_cloud(pr, pi, pk, self._raster_np, self._near, self._far)
         return pts
+
+    def _foreground_mask(self, pose: np.ndarray, frame_idx: int, raw_range: np.ndarray):
+        """Beams whose first hit is a vehicle or person (reconstructed or inserted).
+
+        The unified refiner was distilled on background-dominated sweeps and
+        tends to erase small objects it has not seen (inserted pedestrians,
+        asset vehicles).  Those beams keep the raw SplatAD return; the refiner
+        still cleans up everything else.
+        """
+        try:
+            fg = self._cl.render_sweep(pose, frame_idx, dynamic_only=True, apply_overrides=True)
+        except RuntimeError:                      # no dynamic Gaussians in view
+            return None
+        f_r = fg["range"].detach().cpu().numpy().reshape(raw_range.shape)
+        f_a = fg["alpha"].detach().cpu().numpy().reshape(raw_range.shape)
+        return (f_a > 0.5) & (f_r > self._near) & (f_r <= raw_range + 0.3)

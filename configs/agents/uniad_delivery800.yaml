@@ -1,0 +1,35 @@
+name: uniad
+title: UniAD
+description: 'Controlled native-camera input variant: deliver800x450 before the unchanged1600x900/Kx2
+  parser; model LiDAR reference=physical. All planner weights, color contract and
+  output timing unchanged. Opt-in only; keep original adapter as paired historical
+  control.'
+command:
+- bash
+- ${AETHER_ROOT}/third_party/uniad_sim/tools/e2e.sh
+- ${cuda}
+- ${workdir}
+env:
+  PYTHONUNBUFFERED: '1'
+  UNIAD_VIS: ${UNIAD_VIS}
+ready:
+- ready for
+protocol: tuple
+input:
+  image_color_order: RGB
+  cameras:
+  - CAM_FRONT
+  - CAM_FRONT_RIGHT
+  - CAM_FRONT_LEFT
+  - CAM_BACK
+  - CAM_BACK_LEFT
+  - CAM_BACK_RIGHT
+  image_size:
+  - 800
+  - 450
+  lidar: false
+  lidar_reference: physical
+output:
+  dt: 0.5
+  frame: lidar
+  axes: rfu

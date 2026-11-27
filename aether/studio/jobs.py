@@ -24,6 +24,7 @@ class Job:
     pid: int | None = None
     returncode: int | None = None
     run: str | None = None           # run directory once finished
+    kind: str = "run"                # run | family (safety-boundary sweep)
 
 
 class JobManager:
@@ -59,13 +60,13 @@ class JobManager:
             self._save(job)
         return job
 
-    def start(self, scenario: dict, agent: str, cuda: str = "0") -> Job:
+    def start(self, scenario: dict, agent: str, cuda: str = "0", family: dict | None = None) -> Job:
         if any(self._refresh(j).status == "running" for j in self.list()):
             raise RuntimeError("a run is already in progress (one GPU job at a time)")
         job_id = datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid4().hex[:4]
         directory = self.root / job_id
         directory.mkdir(parents=True)
-        spec = {"scenario": scenario, "agent": agent, "cuda": cuda}
+        spec = {"scenario": scenario, "agent": agent, "cuda": cuda, **({"family": family} if family else {})}
         (directory / "job.json").write_text(json.dumps(spec, indent=2))
         env = dict(os.environ, PYTHONNOUSERSITE="1", PYTHONUNBUFFERED="1")
         with open(directory / "worker.log", "wb") as log:
@@ -73,7 +74,8 @@ class JobManager:
                                     cwd=REPO_ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
                                     start_new_session=True)
         job = Job(job_id, "running", scenario.get("scene", "?"), agent,
-                  datetime.now().isoformat(timespec="seconds"), str(directory), proc.pid)
+                  datetime.now().isoformat(timespec="seconds"), str(directory), proc.pid,
+                  kind="family" if family else "run")
         self._procs[job_id] = proc
         self._save(job)
         return job
@@ -82,10 +84,12 @@ class JobManager:
         path = self._path(job_id)
         if not path.is_file():
             raise KeyError(job_id)
-        return self._refresh(Job(**json.loads(path.read_text())))
+        data = json.loads(path.read_text())
+        return self._refresh(Job(**{k: v for k, v in data.items() if k in Job.__dataclass_fields__}))
 
     def list(self) -> list[Job]:
-        jobs = [Job(**json.loads(p.read_text())) for p in self.root.glob("*/job.state.json")]
+        jobs = [Job(**{k: v for k, v in json.loads(p.read_text()).items() if k in Job.__dataclass_fields__})
+                for p in self.root.glob("*/job.state.json")]
         return sorted((self._refresh(j) for j in jobs), key=lambda j: j.created, reverse=True)
 
     def cancel(self, job_id: str) -> Job:

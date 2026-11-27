@@ -58,6 +58,7 @@ RENAMED = {"nuscenes-0088": "nuscenes-0106"}
 class SceneBundle:
     root: Path
     manifest: dict[str, Any] = field(repr=False)
+    rig_override: Rig | None = field(default=None, repr=False)
 
     # -------------------------------------------------------------- loading
     @classmethod
@@ -151,7 +152,7 @@ class SceneBundle:
 
     @cached_property
     def rig(self) -> Rig:
-        return load_rig(self.path("rig.yaml"))
+        return self.rig_override if self.rig_override is not None else load_rig(self.path("rig.yaml"))
 
     @cached_property
     def log(self) -> SceneLog:

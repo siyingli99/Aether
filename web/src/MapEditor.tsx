@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Circle, Group, Layer, Line, Stage, Text } from 'react-konva'
 import type Konva from 'konva'
-import type { PlacedVehicle, RecordedActor, SceneDetail, XY } from './types'
+import type { PlacedVehicle, PlacedWalker, RecordedActor, SceneDetail, XY } from './types'
+import { crossing, routePosition } from './scenario'
 
-export type Tool = 'select' | 'add' | 'ego'
-export type Selection = { kind: 'vehicle'; id: string } | { kind: 'ego' } | { kind: 'recorded'; ref: string } | null
+export type Tool = 'select' | 'add' | 'ego' | 'ped'
+export type Selection = { kind: 'vehicle'; id: string } | { kind: 'ego' } | { kind: 'recorded'; ref: string } | { kind: 'walker'; id: string } | null
 
 interface Props {
   scene: SceneDetail
   placed: PlacedVehicle[]
+  walkers: PlacedWalker[]
   egoStart: { x: number; y: number; yaw: number }
   keep: string[]
   hideOriginals: boolean
@@ -18,6 +20,8 @@ interface Props {
   fitToken: number
   onSelect: (s: Selection) => void
   onAdd: (x: number, y: number) => void
+  onAddWalker: (at: number) => void
+  onMoveWalker: (id: string, patch: Partial<PlacedWalker>) => void
   onMoveVehicle: (id: string, patch: Partial<PlacedVehicle>) => void
   onMoveEgo: (pose: { x: number; y: number; yaw: number }) => void
 }
@@ -25,7 +29,7 @@ interface Props {
 const C = {
   ground: '#0e1117', drivable: '#222935', laneEdge: '#3a4456', center: '#4a5568', route: '#4f8cff',
   ego: '#ff7a45', vehicle: '#38bdf8', selected: '#f8fafc', recorded: '#8b5cf6', kept: '#a78bfa',
-  ped: '#f59e0b', text: '#cbd5e1',
+  ped: '#f59e0b', walker: '#fb923c', text: '#cbd5e1',
 }
 
 function corners(x: number, y: number, yaw: number, l: number, w: number): XY[] {
@@ -39,6 +43,7 @@ function corners(x: number, y: number, yaw: number, l: number, w: number): XY[] 
 type Drag = { kind: 'pan'; sx: number; sy: number; ox: number; oy: number }
   | { kind: 'move'; target: 'vehicle' | 'ego'; id?: string; dx: number; dy: number }
   | { kind: 'rotate'; target: 'vehicle' | 'ego'; id?: string }
+  | { kind: 'walker'; id: string }
 
 export default function MapEditor(p: Props) {
   const box = useRef<HTMLDivElement>(null)
@@ -85,6 +90,7 @@ export default function MapEditor(p: Props) {
     if (e.target !== e.target.getStage() && e.target.name() !== 'bg') return
     const [sx, sy] = pointer(e)
     if (p.tool === 'add') { const [x, y] = toWorld(sx, sy); p.onAdd(x, y); return }
+    if (p.tool === 'ped') { const [x, y] = toWorld(sx, sy); p.onAddWalker(routePosition(p.scene.route, x, y)); return }
     if (p.tool === 'ego') {
       const [x, y] = toWorld(sx, sy); p.onMoveEgo({ ...p.egoStart, x, y }); p.onSelect({ kind: 'ego' }); return
     }
@@ -98,6 +104,7 @@ export default function MapEditor(p: Props) {
     setCursor([wx, wy])
     if (!drag) return
     if (drag.kind === 'pan') { setView(v => ({ ...v, ox: drag.ox + sx - drag.sx, oy: drag.oy + sy - drag.sy })); return }
+    if (drag.kind === 'walker') { p.onMoveWalker(drag.id, { at: Math.round(routePosition(p.scene.route, wx, wy) * 2) / 2 }); return }
     const target = drag.target === 'ego' ? p.egoStart : p.placed.find(v => v.id === drag.id)
     if (!target) return
     if (drag.kind === 'move') {
@@ -149,7 +156,7 @@ export default function MapEditor(p: Props) {
   }
 
   return (
-    <div className={`map-editor tool-${p.tool}`} ref={box}>
+    <div className={`map-editor tool-${p.tool === 'ped' ? 'add' : p.tool}`} ref={box}>
       <Stage width={size.w} height={size.h} onWheel={onWheel} onMouseDown={onDown}
              onMouseMove={onMove} onMouseUp={() => setDrag(null)} onMouseLeave={() => { setDrag(null); setCursor(null) }}>
         <Layer listening={false}>
@@ -168,7 +175,8 @@ export default function MapEditor(p: Props) {
             const sel = p.selection?.kind === 'recorded' && p.selection.ref === a.ref
             if (moved) return null
             return (
-              <Group key={a.ref} onMouseDown={e => { e.cancelBubble = true; p.onSelect({ kind: 'recorded', ref: a.ref }) }}>
+              <Group key={a.ref} listening={p.tool === 'select'}
+                     onMouseDown={e => { e.cancelBubble = true; p.onSelect({ kind: 'recorded', ref: a.ref }) }}>
                 {kept && a.path.length > 1 && <Line points={flat(a.path)} stroke={C.kept} strokeWidth={1} dash={[2, 4]} listening={false} />}
                 {a.kind === 'pedestrian'
                   ? <Circle x={toScreen(a.x, a.y)[0]} y={toScreen(a.x, a.y)[1]} radius={Math.max(3, 0.4 * view.s)}
@@ -188,6 +196,27 @@ export default function MapEditor(p: Props) {
                 </Group>
                 {p.layers.labels && <Text x={tx + 8} y={ty - 6} text={v.id} fontSize={11} fill={C.text} listening={false} />}
                 {sel && handle(v.x, v.y, v.yaw, v.length, 'vehicle', v.id)}
+              </Group>
+            )
+          })}
+          {p.walkers.map(w => {
+            const g = crossing(p.scene.route, w.at, w.side, w.halfWidth)
+            const sel = p.selection?.kind === 'walker' && p.selection.id === w.id
+            const [a, b] = g.path
+            const [cx, cy] = toScreen(...g.conflict)
+            const [sx0, sy0] = toScreen(...a)
+            const [ex, ey] = toScreen(...b)
+            const ang = Math.atan2(ey - sy0, ex - sx0)
+            const head = 9
+            return (
+              <Group key={w.id} onMouseDown={e => { e.cancelBubble = true; p.onSelect({ kind: 'walker', id: w.id }); setDrag({ kind: 'walker', id: w.id }) }}>
+                <Line points={[sx0, sy0, ex, ey]} stroke={C.walker} strokeWidth={sel ? 3 : 2} dash={[7, 5]} hitStrokeWidth={14} />
+                <Line points={[ex, ey, ex - head * Math.cos(ang - 0.45), ey - head * Math.sin(ang - 0.45),
+                               ex - head * Math.cos(ang + 0.45), ey - head * Math.sin(ang + 0.45)]} closed fill={C.walker} />
+                <Line points={[cx - 6, cy - 6, cx + 6, cy + 6]} stroke={C.selected} strokeWidth={2} listening={false} />
+                <Line points={[cx - 6, cy + 6, cx + 6, cy - 6]} stroke={C.selected} strokeWidth={2} listening={false} />
+                <Circle x={sx0} y={sy0} radius={Math.max(5, 0.45 * view.s)} fill={C.walker} stroke={sel ? C.selected : '#0b0d12'} strokeWidth={sel ? 2.5 : 1.5} />
+                {p.layers.labels && <Text x={sx0 + 9} y={sy0 - 6} text={w.id} fontSize={11} fill={C.walker} fontStyle="bold" listening={false} />}
               </Group>
             )
           })}

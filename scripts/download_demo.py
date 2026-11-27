@@ -1,5 +1,16 @@
 #!/usr/bin/env python3
-"""Download and verify the AETHER demo scenes from Hugging Face."""
+"""Download and verify the AETHER demo data from Hugging Face.
+
+    python scripts/download_demo.py                      # everything (~700 MB)
+    python scripts/download_demo.py --scene 0383 --no-assets
+
+Archives (all extract into the repository root, under data/):
+    scenes/nuscenes-0383.zip     data/scenes/nuscenes-0383   nuScenes scene-0383 (scene bundle, map, SUMO network)
+    scenes/nuscenes-0106.zip     data/scenes/nuscenes-0106   nuScenes scene-0106
+    assets/vehicles.zip          data/assets/vehicles        3DRealCar vehicles for background traffic
+    assets/pedestrians.zip       data/assets/pedestrians     people reconstructed in scene-0383, nuScenes walking clips
+    assets/bikes.zip             data/assets/bikes           uCO3D bicycles, scooters and motorcycles
+"""
 from __future__ import annotations
 
 import argparse
@@ -14,11 +25,8 @@ from huggingface_hub import hf_hub_download
 
 
 REPO_URL = "https://huggingface.co/datasets/mikkochi/AETHER_Demo"
-ARCHIVES = {
-    "0383": "scenes/nuscenes_0383.zip",
-    "088": "scenes/nuscenes_088.zip",
-    "assets": "vehicles/3drealcar_assets.zip",
-}
+SCENES = {"0383": "scenes/nuscenes-0383.zip", "0106": "scenes/nuscenes-0106.zip"}
+ASSETS = ["assets/vehicles.zip", "assets/pedestrians.zip", "assets/bikes.zip"]
 
 
 def sha256(path: Path) -> str:
@@ -46,36 +54,28 @@ def repo_id(value: str) -> str:
     if value.startswith(prefix):
         value = value[len(prefix):]
     if value.count("/") != 1 or not all(value.split("/")):
-        raise ValueError(
-            "--repo must be a Hugging Face dataset URL or an owner/name id"
-        )
+        raise ValueError("--repo must be a Hugging Face dataset URL or an owner/name id")
     return value
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
-    # "088" is the archive of nuScenes trainval index 88 = scene-0106.
-    parser.add_argument("--scene", choices=["0383", "0106", "088", "all"], default="all")
-    parser.add_argument("--no-assets", action="store_true")
-    parser.add_argument(
-        "--repo", "--repo-id", dest="repo", default=REPO_URL,
-        help="Hugging Face dataset URL or owner/name id",
-    )
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--scene", choices=["0383", "0106", "all"], default="all")
+    parser.add_argument("--no-assets", action="store_true", help="scenes only (no vehicles, pedestrians, bikes)")
+    parser.add_argument("--repo", "--repo-id", dest="repo", default=REPO_URL,
+                        help="Hugging Face dataset URL or owner/name id")
     parser.add_argument("--output", default=str(Path(__file__).resolve().parents[1]))
     args = parser.parse_args()
 
     output = Path(args.output).expanduser().resolve()
     dataset_id = repo_id(args.repo)
-    manifest_path = Path(hf_hub_download(
-        dataset_id, "manifest.json", repo_type="dataset"
-    ))
+    manifest_path = Path(hf_hub_download(dataset_id, "manifest.json", repo_type="dataset"))
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    selected = ["0383", "088"] if args.scene == "all" else [{"0106": "088"}.get(args.scene, args.scene)]
+    selected = list(SCENES.values()) if args.scene == "all" else [SCENES[args.scene]]
     if not args.no_assets:
-        selected.append("assets")
+        selected += ASSETS
 
-    for key in selected:
-        filename = ARCHIVES[key]
+    for filename in selected:
         local = Path(hf_hub_download(dataset_id, filename, repo_type="dataset"))
         expected = manifest["files"][filename]["sha256"]
         actual = sha256(local)
@@ -83,16 +83,10 @@ def main() -> None:
             raise RuntimeError(f"checksum mismatch for {filename}: {actual} != {expected}")
         print(f"[aether-data] verified {filename}")
         safe_extract(local, output)
-        print(f"[aether-data] extracted {filename} -> {output}")
+        print(f"[aether-data] extracted {filename} -> {output / 'data'}")
 
-    data_dir = output / "data"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(manifest_path, data_dir / "demo_manifest.json")
-    # Convert the archive layout into scene bundles (data/scenes/<id>).
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from aether.scene.importer import migrate_legacy_demo
-    for bundle in migrate_legacy_demo(output, output / "data" / "scenes"):
-        print(f"[aether-data] scene bundle {bundle}")
+    (output / "data").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(manifest_path, output / "data" / "demo_manifest.json")
     print("[aether-data] ready – try: python -m aether scenes")
 
 

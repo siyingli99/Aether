@@ -45,15 +45,60 @@ class EgoConfig(_Strict):
     start: Literal["logged"] | StartPose = "logged"
     speed: Literal["logged"] | float = "logged"   # initial speed (m/s) or the recorded one
     allow_reverse: bool = False
+    suspension: float = Field(9.0, ge=0)     # body pitch/roll natural frequency (rad/s); 0 = rigid
+    # seeded start perturbation {lateral: m, yaw: rad, speed: relative}; seed 0 = none
+    start_noise: dict[str, float] = Field(default_factory=dict)
+    # fixed start displacement {lateral: m (left +), yaw_deg} -- trust-region runs
+    start_offset: dict[str, float] = Field(default_factory=dict)
 
 
 class TrafficConfig(_Strict):
+    recorded_footprint_basis: Literal['native','axis_continuous'] = 'native'
     hide_originals: bool = True
     keep: list[str] = Field(default_factory=list)       # "RigidNodes/3", "RigidNodes/*", "*"
     assets: list[str] = Field(default_factory=list)
     max_vehicles: int = Field(6, ge=0)
     model: dict[str, Any] | None = None
     vehicles: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class WalkerConfig(_Strict):
+    id: str | None = None
+    asset: int = 0                           # index into pedestrians.assets
+    path: list[list[float]]                  # road-frame [x, y] waypoints (>= 2)
+    speed: float = Field(1.3, gt=0)
+    start: float = 0.0                       # seconds, used when there is no trigger
+    trigger: dict[str, float] | None = None  # {ttc | arrival_ttc: s} or {distance: m} to the conflict point
+    conflict: list[float] | None = None      # default: where the path crosses the logged route
+    vehicle: int | None = None               # ride pedestrians.vehicles[k] (cyclist / scooter / motorcycle)
+    # model: aether (aether.vru) only
+    seed: int | None = None
+    kerb: list[float] | None = None          # lateral offsets of the road edges from the ego route
+    kerb_s: list[float] | None = None        # or arc lengths along the path where it enters / leaves the road
+    behavior: dict[str, Any] | None = None   # PedBehaviorParams / RiderBehaviorParams overrides
+    start_mode: str = "WALK"                 # WALK (already walking) | WAIT (standing at the kerb)
+    start_moving: bool = True                # riders
+    body: Literal["ours", "clip"] = "ours"   # clip: AETHER v2 body on the aether root (matched-root control)
+
+    @field_validator("trigger")
+    @classmethod
+    def _trigger(cls, value):
+        if value is not None and not set(value) <= {"ttc", "arrival_ttc", "distance"}:
+            raise ValueError("trigger keys: ttc, arrival_ttc, distance")
+        return value
+
+
+class PedestriansConfig(_Strict):
+    """Inserted pedestrians (see aether.traffic.pedestrians)."""
+    assets: list[str] = Field(default_factory=list)
+    motion: str = "procedural"               # procedural | clip .npz | directory of clips
+    hide_originals: bool = False             # hide reconstructed humans
+    vehicles: list[str] = Field(default_factory=list)   # rigid bike assets ridden by walkers with `vehicle`
+    walkers: list[WalkerConfig] = Field(default_factory=list)
+    trigger_interpolation: bool = False
+    trigger_metric: Literal['heading', 'route'] = 'heading'
+    model: Literal['scripted', 'aether'] = 'scripted'   # aether: online VRU model (aether.vru)
+    gait_db: str = "data/vru/gaitdb_cmu_v4.npz"
 
 
 class RefineConfig(_Strict):
@@ -64,6 +109,12 @@ class RefineConfig(_Strict):
     timestep: int = Field(199, ge=0)
     dtype: Literal["bf16", "fp16", "fp32"] = "bf16"
     cuda: str | None = None
+    strength: float = Field(1.,ge=0.,le=1.)
+    flow_consistency: bool = False
+    opacity_gate: bool = False
+    # actor-preserving restoration: pixels covered by these Gaussian classes keep the raw render
+    # (the restorer must not erase / re-pose small inserted actors); e.g. [SMPLNodes]
+    actor_gate: list[str] = Field(default_factory=list)
 
 
 class TerminationConfig(_Strict):
@@ -78,6 +129,7 @@ class TerminationConfig(_Strict):
     off_road_tolerance: float = 0.3
     off_scene_radius: float = 5.0
     off_scene_steps: int = 4
+    road_obstacle_min_height: float | None = 0.8   # see aether.sim.collision
 
     @field_validator("stop_on")
     @classmethod
@@ -89,9 +141,25 @@ class TerminationConfig(_Strict):
         return value
 
 
+class NavigationConfig(_Strict):
+    """How the driving command given to the planner is produced (see aether.sim.navigation)."""
+    mode: Literal["aligned", "logged_frames"] = "aligned"
+    lookahead_s: float = Field(3.0, gt=0)          # nuScenes label rule: 3 s ...
+    lateral_threshold: float = Field(2.0, gt=0)    # ... and 2 m lateral offset
+    min_speed: float = Field(0.0, ge=0)
+    confirm_s: float = Field(0.0, ge=0)            # a new command must persist this long
+    hold_s: float = Field(1.0, ge=0)               # a turn command is kept at least this long
+
+
 class RenderConfig(_Strict):
+    sensor_calibration: Literal['legacy', 'processed'] = 'legacy'
+    ground_surface_filter: Literal['legacy', 'geometric', 'semantic'] = 'legacy'
+    ground_surface_source: Literal['camera','lidar','hybrid'] = 'camera'
+    ground_surface_fusion: Literal['legacy','local_plane'] = 'legacy'
+    ground_surface_poses: Literal['anchor_proxy','processed'] = 'anchor_proxy'
     exclude_models: list[str] = Field(default_factory=list)   # e.g. [SMPLNodes]
     distill_overlay: str | None = None
+    preserve_recorded_humans: bool = False
 
 
 class LidarConfig(_Strict):
@@ -100,6 +168,7 @@ class LidarConfig(_Strict):
     sidecar: str | None = None               # default: next to the scene checkpoint
     bundle: str | None = None                # unified refiner bundle
     refine: bool = True
+    required_source: Literal["auto", "depth", "splatad", "v2"] = "auto"
 
 
 class OutputConfig(_Strict):
@@ -111,12 +180,21 @@ class OutputConfig(_Strict):
     # scene-frame render poses (logs/render_poses.json) for offline
     # re-rendering / closed-loop distillation.  Costs disk, off by default.
     io_trace: bool = False
+    io_format: Literal['jpg','png'] = 'jpg'
 
 
 class AgentConfig(_Strict):
     name: str | None = None                  # adapter (uniad, vad, ltf, vla …), replay, or pkg.mod:Class
     cuda: str = "0"
     options: dict[str, Any] = Field(default_factory=dict)   # kwargs for in-process agents
+    # Camera extrinsics given to the planner.  ``rig``: the dataset's
+    # calibration (what planners were trained with).  ``scene``: the mounts
+    # re-calibrated against the modelled ego pose at frame 0, which also
+    # absorb any error of the ground model (used for rendering either way).
+    extrinsics: Literal["rig", "scene"] = "rig"
+    # Explicit input cadence, independent of output waypoint spacing. None
+    # preserves every-physics-step inference. Opt-in Plan-only development path.
+    inference_period_s: float | None = Field(None, gt=0)
 
 
 class Scenario(_Strict):
@@ -126,8 +204,10 @@ class Scenario(_Strict):
     sim: SimConfig = Field(default_factory=SimConfig)
     ego: EgoConfig = Field(default_factory=EgoConfig)
     traffic: TrafficConfig = Field(default_factory=TrafficConfig)
+    pedestrians: PedestriansConfig = Field(default_factory=PedestriansConfig)
     refine: RefineConfig = Field(default_factory=RefineConfig)
     termination: TerminationConfig = Field(default_factory=TerminationConfig)
+    navigation: NavigationConfig = Field(default_factory=NavigationConfig)
     render: RenderConfig = Field(default_factory=RenderConfig)
     lidar: LidarConfig = Field(default_factory=LidarConfig)
     output: OutputConfig = Field(default_factory=OutputConfig)

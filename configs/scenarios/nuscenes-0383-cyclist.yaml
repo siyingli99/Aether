@@ -1,0 +1,11 @@
+# A cyclist (uCO3D bicycle) crosses from the right in front of the ego (nuScenes scene-0383).
+extends: nuscenes-0383-replay.yaml
+name: nuscenes-0383-cyclist
+sim: {max_steps: 60}
+pedestrians:
+  assets: [data/assets/pedestrians/nuscenes-0383_01]
+  vehicles: [data/assets/bikes/uco3d_bicycle_02]
+  motion: procedural
+  walkers:
+    - {id: cyclist, asset: 0, vehicle: 0, path: [[27.0, -14.0], [19.5, 15.0]], speed: 4.0, trigger: {ttc: 4.3}}
+termination: {stop_on: [vehicle_collision, static_collision, off_scene], at_fault_only: true}

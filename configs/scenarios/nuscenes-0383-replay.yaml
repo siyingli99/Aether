@@ -1,0 +1,5 @@
+# nuScenes scene-0383 with the recorded vehicles replaying their logged motion
+# (no traffic simulator needed). Base for the pedestrian / cyclist examples.
+extends: nuscenes-0383.yaml
+name: nuscenes-0383-replay
+traffic: {hide_originals: true, keep: ["*"], assets: [], max_vehicles: 0, model: null}
