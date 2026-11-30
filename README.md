@@ -2,6 +2,8 @@
 
 [中文说明](README_ZH.md)
 
+This repository contains the official code for [AETHER: An Autonomous-driving Evaluation Testbed with High-fidelity Environment Reconstruction](https://arxiv.org/abs/2611.37062).
+
 AETHER lets you test end-to-end driving models (UniAD, VAD, LTF, a VLA model, or your own) in closed loop on real driving scenes. The scenes are reconstructed with 3D Gaussians, so the planner sees realistic camera images and LiDAR sweeps rendered from the same Gaussians. Background traffic comes from a regular traffic simulator: LimSim/SUMO, a built-in IDM, the scene's own recorded vehicles reacting to the ego, or your own model. Pedestrians and cyclists can be added to any scene, either scripted or as agents that react to the ego and the traffic themselves.
 
 Each run gives you a bird's-eye-view video and a trajectory table for every vehicle, so you can analyse it like any other traffic simulation.
